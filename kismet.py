@@ -11,6 +11,7 @@ UDK draws variables below a node. Blender can't, so they are on the left, below 
 """
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import bpy
@@ -18,12 +19,14 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
                        PointerProperty, StringProperty)
 
 from . import udk_classes as udk
+from .udk_definitions import BALL_FOLDER
 
 _DATA = json.loads((Path(__file__).parent / "assets" / "kismet_nodes.json").read_text("utf-8"))
 NODES = {node["class"]: node for node in _DATA["nodes"]}
 TREE = "RLMM_KismetTree"
 PREFIX = "RLMM_"                        # of the nodes' bl_idname. The rest is the name of UDK's class
 SEQUENCE = "Sequence"
+CUSTOM_BALL = "AddCustomGameBall"       # not a class of UDK's: it becomes several nodes, see _ball_nodes()
 OBJECT = "__object"                     # what's added to a setting's name for the Blender object that it refers to
 ANY = "SequenceVariable"
 KINDS = {"Action": "New Action", "Condition": "New Condition", "Event": "New Event", "Variable": "New Variable"}
@@ -31,6 +34,14 @@ KINDS = {"Action": "New Action", "Condition": "New Condition", "Event": "New Eve
 VARIABLE_FOR = {"bool": "SeqVar_Bool", "int": "SeqVar_Int", "byte": "SeqVar_Int", "float": "SeqVar_Float",
                 "string": "SeqVar_String", "name": "SeqVar_Name", "vector": "SeqVar_Vector"}
 
+
+NODES[CUSTOM_BALL] = {
+    **NODES["SeqAct_AddGameBall_TA"], "class": CUSTOM_BALL, "title": "Add Custom Game Ball", "parents": [],
+    "description": "Replace the game ball with a custom ball archetype",
+    "inputs": [{"name": "Add"}], "outputs": [{"name": "Added"}],
+    "variables": [link for link in NODES["SeqAct_AddGameBall_TA"]["variables"]
+                  if link["name"] in {"SpawnTransform", "SpawnedBall"}],
+    "settings": [setting for setting in NODES["SeqAct_AddGameBall_TA"]["settings"] if setting[1] == "SequenceObject"]}
 
 # Nodes that maps for Rocket League have no use for. They stay in kismet_nodes.json, but not in the editor.
 # To bring one back, comment out its line.
@@ -634,9 +645,11 @@ def _make_nodes():
                                                                       "trigger. Not all events need one")
         if name == SEQUENCE:
             annotations["sequence"] = PointerProperty(type=bpy.types.NodeTree, poll=_is_kismet)
-        base = _SequenceNode if name == SEQUENCE else KismetNode
+        base = {SEQUENCE: _SequenceNode, CUSTOM_BALL: _CustomBallNode}.get(name, KismetNode)
+        annotations.update(getattr(base, "properties", {}))
         classes.append(type(PREFIX + name, (base, bpy.types.Node), {
-            "bl_idname": PREFIX + name, "bl_label": data["title"], "bl_description": f"{name}, from {data['package']}",
+            "bl_idname": PREFIX + name, "bl_label": data["title"],
+            "bl_description": data.get("description", f"{name}, from {data['package']}"),
             "udk_class": name, "__annotations__": annotations}))
     return classes
 
@@ -655,6 +668,54 @@ class RLMM_KismetTree(bpy.types.NodeTree):
 
     def update(self):
         _tidy_soon()
+
+
+def _custom_balls():
+    """The archetypes that the dropdown of _CustomBallNode has."""
+    return [archetype for archetype in bpy.context.scene.rlmm.archetypes if archetype.object]
+
+
+_ball_items = []                        # Blender needs the texts of a dropdown to be kept
+
+
+def _list_balls(self, context):
+    _ball_items[:] = [("NONE", "None", "No ball chosen", 0), *(
+        (f"BALL_{i}", ball.name, f"{BALL_FOLDER}.{ball.name}", i) for i, ball in enumerate(_custom_balls(), 1))]
+    return _ball_items
+
+
+def _get_ball(self):
+    return next((i for i, ball in enumerate(_custom_balls(), 1) if ball.object == self.ball), 0)
+
+
+def _set_ball(self, i):
+    self.ball = _custom_balls()[i - 1].object if i else None
+
+
+class _CustomBallNode(KismetNode):
+    """Destroys all balls and adds one from the scene's archetypes. Remembers which by its object, so that it can be
+    renamed."""
+    properties = {
+        "ball": PointerProperty(type=bpy.types.Object),
+        "ball_archetype": EnumProperty(name="Ball Archetype", description="Custom ball to add", items=_list_balls,
+                                       get=_get_ball, set=_set_ball)}
+
+    def init(self, context):
+        super().init(context)
+        self.width = 230
+        if balls := _custom_balls():
+            self.ball = balls[0].object
+
+    def draw_buttons(self, context, layout):
+        super().draw_buttons(context, layout)
+        layout.label(text="Ball Archetype")
+        layout.prop(self, "ball_archetype", text="")
+
+    def draw_buttons_ext(self, context, layout):
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "ball_archetype")
+        super().draw_buttons_ext(context, layout)
 
 
 def _origins(socket, passed=()):
@@ -746,6 +807,7 @@ class _Export:
     def __init__(self, placed):
         self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
         self.used = set()                                       # the objects that it refers to
+        self.no_ball = set()
 
     def plain(self, owner, name, kind, path):
         """A setting's value, in the same form as the defaults in kismet_nodes.json. Objects are Blender's."""
@@ -812,12 +874,28 @@ class _Export:
     def tree(self, tree):
         made = {}                                               # {node: KismetNode}
         variables = {}                                          # {socket: KismetVariable}
+        starts, more = {}, []                                   # for custom balls, which become several nodes
+        below = max((int(-node.location_absolute.y) for node in tree.nodes), default=0)
         for node in tree.nodes:
             x, y = node.location_absolute
             if node.bl_idname == "NodeFrame":
                 made[node] = udk.KismetNode("SequenceFrame", location=(int(x), int(-y)), settings=[
                     ("SizeX", "int", int(node.width)), ("SizeY", "int", int(node.height)),
                     ("bDrawBox", "bool", True), ("ObjComment", "string", node.label)])
+            elif isinstance(node, _CustomBallNode):
+                ball = self.placed.get(node.ball)
+                if not isinstance(ball, udk.Ball):
+                    self.no_ball.add(node.name)
+                    continue
+                below += 500
+                nodes = _ball_nodes(ball.name, node.ObjComment or node.data["title"], (int(x), below))
+                starts[node], made[node], *others = nodes
+                more += others
+                for socket, impulse in ((node.inputs[0], starts[node].inputs[0]),
+                                        (node.outputs[0], made[node].outputs[0])):
+                    impulse.delay, impulse.disabled = socket.delay, socket.disabled
+                variables.update((socket, _named(made[node].variables, socket.name))
+                                 for socket in node.variable_sockets())
             elif isinstance(node, KismetNode):
                 data = node.data
                 item = made[node] = udk.KismetNode(
@@ -843,7 +921,7 @@ class _Export:
             for i, socket in enumerate(impulses):
                 for start in sources(socket):
                     outputs = [s for s in start.node.outputs if s.bl_idname == RLMM_KismetImpulse.__name__]
-                    made[start.node].outputs[outputs.index(start)].links.append((item, i))
+                    made[start.node].outputs[outputs.index(start)].links.append((starts.get(node, item), i))
             for socket in node.inputs:
                 for start in sources(socket) if socket.bl_idname == RLMM_KismetVariable.__name__ else ():
                     if socket in variables:
@@ -856,7 +934,7 @@ class _Export:
         for node, item in made.items():
             if isinstance(node, _SequenceNode) and node.sequence:
                 self.sequence(item, self.tree(node.sequence), node.sequence.name)
-        return list(made.values())
+        return [*made.values(), *starts.values(), *more]
 
     @staticmethod
     def sequence(item, nodes, name):
@@ -882,13 +960,22 @@ class _Export:
             return
         found = [(*node.link_of(socket), socket) for socket in node.variable_sockets()]
         for _, link, socket in sorted(found, key=lambda entry: entry[0]):       # in UDK's order
-            kind = link.get("any", socket.expected)
-            variables[socket] = udk.KismetVariable(
-                link["name"], kind, _package(kind), setting=socket.setting,
-                writes=socket.writes, never_read=link.get("never_read", False), modifies=link.get("modifies", False),
-                any_kind="any" in link, hidden=socket.hide, least=link.get("min", 1),
-                most=link.get("max", 255))
+            variables[socket] = _connector(link, socket.expected, setting=socket.setting, writes=socket.writes,
+                                           hidden=socket.hide)
             item.variables.append(variables[socket])
+
+
+def _connector(link, expected=None, **changes):
+    """A connector for variables as udk_classes has it, from one in kismet_nodes.json."""
+    kind = link.get("any", expected or link["type"])
+    return replace(udk.KismetVariable(
+        link["name"], kind, _package(kind), setting=link.get("property", ""), writes=link.get("writes", False),
+        never_read=link.get("never_read", False), modifies=link.get("modifies", False), any_kind="any" in link,
+        hidden=link.get("hidden", False), least=link.get("min", 1), most=link.get("max", 255)), **changes)
+
+
+def _named(connectors, name):
+    return next(connector for connector in connectors if connector.name == name)
 
 
 def _rounded(value):
@@ -906,9 +993,51 @@ def _new_node(cls, location, *settings):
         cls, _package(cls), data["version"], location=location, settings=list(settings),
         inputs=[udk.KismetImpulse(link["name"]) for link in data.get("inputs") or ()],
         outputs=[udk.KismetImpulse(link["name"]) for link in data.get("outputs") or ()],
-        variables=[udk.KismetVariable(
-            link["name"], link["type"], _package(link["type"]), setting=link.get("property", ""),
-            hidden=link.get("hidden", False)) for link in data.get("variables") or ()])
+        variables=[_connector(link) for link in data.get("variables") or ()])
+
+
+def _ball_nodes(name, title, corner):
+    """What replaces the ball with the map's own one, as AddCustomGameBall in the Kismet Library does it.
+    Returns the node that starts it, the one that adds the ball, and the others.
+
+    The game wants the archetype's full name, which starts with that of the map's file. So that the file can be
+    renamed, the nodes find out what that is: a player's WorldInfo is in the level, in the world, in the file."""
+    nodes = []
+
+    def add(cls, x, y, *settings):
+        nodes.append(_new_node(cls, (corner[0] + x, corner[1] + y), *settings))
+        return nodes[-1]
+    found = player = add("SeqVar_Player", 20, 160)
+    steps = []
+    for i, wanted in enumerate(("WorldInfo", "Outer", "Outer", "Outer", "Name")):
+        step = add("SeqAct_GetProperty", 60 + 200 * i, 60, ("ObjComment", "string", wanted),
+                   ("PropertyName", "name", wanted))
+        kind = "String" if wanted == "Name" else "Object"
+        result = add(f"SeqVar_{kind}", 140 + 200 * i, 160)
+        _named(step.variables, "Target").links.append(found)
+        _named(step.variables, kind).links.append(result)
+        steps.append(step)
+        found = result
+    texts = [add("SeqVar_String", 1080, 220, ("StrValue", "string", "Ball_TA'")), found,
+             add("SeqVar_String", 1220, 220, ("StrValue", "string", f".{BALL_FOLDER}.{name}'"))]
+    join = add("SeqAct_ConvertToString", 1080, 60, ("bIncludeVarComment", "bool", False),
+               ("VarSeparator", "string", ""), ("NumberOfInputs", "int", len(texts)))
+    archetype = add("SeqVar_String", 1360, 220)
+    written = _named(join.variables, "Output")
+    written.links.append(archetype)
+    join.variables = [*(replace(_named(join.variables, "Inputs"), links=[text]) for text in texts), written]
+    clear, last = (add("SeqAct_AddGameBall_TA", x, 60) for x in (1440, 1860))
+    for node in (clear, last):
+        _named(node.variables, "Instigator").links.append(player)
+    last.variables.append(udk.KismetVariable("BallArchetype", "SeqVar_String", links=[archetype],
+                                             setting="BallArchetype", least=0))
+    steps += [join, clear]
+    for one, other in zip(steps, steps[1:]):
+        one.outputs[0].links.append((other, 0 if other is not clear else 2))            # its DestroyAll
+    _named(clear.outputs, "DestroyedAll").links.append((last, 0))                       # its Add
+    add("SequenceFrame", 0, 0, ("SizeX", "int", 2300), ("SizeY", "int", 320), ("bDrawBox", "bool", True),
+        ("ObjComment", "string", title))
+    return [steps[0], last, *(node for node in nodes if node is not steps[0] and node is not last)]
 
 
 def _follow(pairs, y):
@@ -963,6 +1092,8 @@ def to_udk(placed, followers=(), own=True, archetypes=()):
     if export.unusable:
         warnings.append("Kismet settings that aren't full names like SoundCue'Package.Group.Name', ignored: "
                         + ", ".join(sorted(export.unusable)))
+    if export.no_ball:
+        warnings.append("No ball from the Archetypes chosen, left out: " + ", ".join(sorted(export.no_ball)))
     if export.still:
         warnings.append("Matinees don't have any animation yet: " + ", ".join(sorted(export.still)))
     return nodes, warnings
