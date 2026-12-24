@@ -1,50 +1,66 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Settings of Rocket League objects, in the Properties editor's Object tab.
-
-Blender has a fixed set of tabs there, so these are panels that only show for their own kind of
-object.
-"""
+"""The "Rocket League" panel in the Properties editor's Object tab. What it shows depends on the object."""
 import bpy
 
 from . import icons
 from .add_objects import PLAYER_SPAWN, PYLON, TYPE_KEY
 
+MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
-class _MarkerPanel:
+
+def _draw_player_spawn(layout, settings):
+    layout.prop(settings, "team_index")
+    layout.prop(settings, "primary_start")
+
+
+def _draw_pylon(layout, settings):
+    layout.prop(settings, "field_size")
+    layout.prop(settings, "field_extent")
+
+
+def _draw_physical_material(layout, settings):
+    layout.prop(settings, "sticky_wheels")
+
+
+def _sections(obj):
+    """(title, draw function) of each section that applies to the object."""
+    marker = obj.get(TYPE_KEY)
+    if marker == PLAYER_SPAWN:
+        return [("Player Spawn", _draw_player_spawn)]
+    if marker == PYLON:
+        return [("Pylon", _draw_pylon)]
+    if obj.type in MESH_TYPES:
+        return [("Physical Material", _draw_physical_material)]
+    return []
+
+
+class RLMM_PT_rocket_league(bpy.types.Panel):
+    bl_label = "Rocket League"
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
     bl_context = "object"
-    marker_type = ""
+    bl_order = 10000                    # at the bottom: Blender's own go up to 1000, for Custom Properties
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and context.object.get(TYPE_KEY) == cls.marker_type
+        return context.object is not None and bool(_sections(context.object))
 
     def draw_header(self, context):
         self.layout.label(text="", icon_value=icons.logo())
 
     def draw(self, context):
-        self.layout.label(text="No settings yet")
-
-
-class RLMM_PT_player_spawn(_MarkerPanel, bpy.types.Panel):
-    bl_label = "Player Spawn"
-    marker_type = PLAYER_SPAWN
-
-
-class RLMM_PT_pylon(_MarkerPanel, bpy.types.Panel):
-    bl_label = "Pylon"
-    marker_type = PYLON
-
-
-_classes = (RLMM_PT_player_spawn, RLMM_PT_pylon)
+        for title, draw in _sections(context.object):
+            header, body = self.layout.panel("rlmm_" + title.lower().replace(" ", "_"))
+            header.label(text=title)
+            if body:
+                body.use_property_split = True
+                body.use_property_decorate = False              # these can't be animated
+                draw(body, context.object.rlmm)
 
 
 def register():
-    for cls in _classes:
-        bpy.utils.register_class(cls)
+    bpy.utils.register_class(RLMM_PT_rocket_league)
 
 
 def unregister():
-    for cls in reversed(_classes):
-        bpy.utils.unregister_class(cls)
+    bpy.utils.unregister_class(RLMM_PT_rocket_league)

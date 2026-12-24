@@ -28,6 +28,7 @@ MAX_VERTICES = 65535                    # index buffers are 16-bit
 MAX_UV_CHANNELS = 4
 MAX_LEAF_TRIANGLES = 5
 PHYSX_DATA_VERSION = 34079889
+STICKY_WALLS = "StickyWalls"
 
 
 # ------------------------------------------------------------------ what a map is made of
@@ -50,6 +51,7 @@ class MeshActor:
     location: tuple
     rotation: tuple = (0, 0, 0)
     scale: tuple = (1.0, 1.0, 1.0)
+    sticky: bool = False                # wheels hold on to it
 
 
 @dataclass
@@ -66,12 +68,37 @@ class Light:
 
 
 @dataclass
+class Spawn:
+    location: tuple
+    rotation: tuple
+    team: int = 1
+    primary: bool = True
+
+
+@dataclass
+class Pylon:
+    location: tuple                     # the ball spawns here
+    field_size: tuple = (20000.0, 20000.0, 20000.0)
+    field_extent: tuple = (20000.0, 20000.0, 200.0)
+
+
+@dataclass
+class WorldSettings:
+    scene_shadows: tuple = (0.04, 0.04, 0.04)
+    mirror_type: str = "MFT_XY"         # a value of the game's EMirrorFieldType
+    mirror_rotation: int = 180
+    kill_z: float = -2500.0
+    soft_kill: float = -2000.0
+
+
+@dataclass
 class Map:
     name: str
-    pylon: tuple                        # location; the ball spawns here
-    spawns: list                        # (location, rotation) pairs, at least one
+    pylon: Pylon
+    spawns: list                        # at least one
     actors: list = field(default_factory=list)
     lights: list = field(default_factory=list)
+    world: WorldSettings = field(default_factory=WorldSettings)
 
 
 # ------------------------------------------------------------------ package
@@ -150,6 +177,9 @@ class _Package:
 
     def byte(self, name, value):
         return self._tag(name, "ByteProperty", pack("<B", value), self.name("None"))
+
+    def enum(self, name, kind, value):
+        return self._tag(name, "ByteProperty", self.name(value), self.name(kind))
 
     def int(self, name, value):
         return self._tag(name, "IntProperty", pack("<i", value))
@@ -403,13 +433,14 @@ def write_map(m):
 
     spawns = [p.export(game("PlayerStart_TA"), level, f"PlayerStart_TA_{i}", ACTOR) for i in range(len(m.spawns))]
     pylon = p.export(game("Pylon_Soccar_TA"), level, "Pylon_Soccar_TA_0", ACTOR)
-    for i, (spawn, (location, rotation)) in enumerate(zip(spawns, m.spawns)):
+    for i, (spawn, placed) in enumerate(zip(spawns, m.spawns)):
         cylinder = helper(spawn, "PlayerStart_TA", "CylinderComponent", f"CylinderComponent_{i}",
                           "CollisionCylinder", INNER)
         p.fill_actor(spawn, [
+            p.bool("bPrimaryStart", placed.primary), p.int("TeamIndex", placed.team),
             p.bool("bPathsChanged", True), p.object("nextNavigationPoint", [*spawns, pylon][i + 1]),
             p.object("CylinderComponent", cylinder), p.guid("NavGuid"),
-            p.vector("Location", location), p.rotator("Rotation", rotation),
+            p.vector("Location", placed.location), p.rotator("Rotation", placed.rotation),
             p.name_("Tag", "PlayerStart_TA"), p.object("CollisionComponent", cylinder)])
 
     cylinder = helper(pylon, "Pylon_Soccar_TA", "CylinderComponent", f"CylinderComponent_{len(spawns)}",
@@ -418,14 +449,14 @@ def write_map(m):
                      "DrawPylonRadius0", EDITOR_INNER, p.float("SphereRadius", 2048.0))
     rendering = helper(pylon, "Pylon_Soccar_TA", "NavMeshRenderingComponent", "NavMeshRenderingComponent_0",
                        "NavMeshRenderer", EDITOR_INNER)
-    x, y, z = m.pylon
+    x, y, z = m.pylon.location
     p.fill_actor(pylon, [
-        # Field settings from a map that is known to work
-        p.rotator("FieldOrientation", (0, 16384, 0)), p.vector("FieldSize", (20000.0, 20000.0, 20000.0)),
-        p.vector("FieldExtent", (20000.0, 20000.0, 200.0)), p.vector("FieldCenter", (x, y, z + 47.0)),
+        # Orientation and center as in maps that are known to work
+        p.rotator("FieldOrientation", (0, 16384, 0)), p.vector("FieldSize", m.pylon.field_size),
+        p.vector("FieldExtent", m.pylon.field_extent), p.vector("FieldCenter", (x, y, z + 47.0)),
         p.objects("SpawnPoints", spawns), p.object("PylonRadiusPreview", preview),
         p.object("RenderingComp", rendering), p.byte("NavMeshGenerator", 1), p.bool("bPathsChanged", True),
-        p.object("CylinderComponent", cylinder), p.guid("NavGuid"), p.vector("Location", m.pylon),
+        p.object("CylinderComponent", cylinder), p.guid("NavGuid"), p.vector("Location", m.pylon.location),
         p.vector("DrawScale3D", (4.883315, 4.919111, 1.305626)),
         p.name_("Tag", "Pylon_Soccar_TA"), p.object("CollisionComponent", cylinder)],
         pack("<2i", 0, 0))                                              # no navigation mesh
@@ -450,6 +481,14 @@ def write_map(m):
         p.fill_component(component, props)
         lights.append(actor)
 
+    # What makes walls drivable: a physical material whose settings are a second object inside it
+    sticky = 0
+    if any(placed.sticky for placed in m.actors):
+        sticky = p.export(engine("PhysicalMaterial"), 0, STICKY_WALLS, ASSET)
+        wheels = p.export(game("PhysicalMaterialProperty_TA"), sticky, "PhysicalMaterialProperty_TA_0", ASSET)
+        p.fill_object(sticky, [p.object("PhysicalMaterialProperty", wheels)])
+        p.fill_object(wheels, [p.bool("bStickyWheels", True)])
+
     # Meshes, each stored once however often it's placed
     mesh_refs, mesh_actors = {}, []
     collision = [p.bool(n, False) for n in
@@ -468,16 +507,25 @@ def write_map(m):
         if any(abs(s - 1) > 1e-6 for s in placed.scale):
             props.append(p.vector("DrawScale3D", placed.scale))
         p.fill_actor(actor, [*props, p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
+        material = [p.object("PhysMaterialOverride", sticky)] if placed.sticky else []
         p.fill_component(component, [
             p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3),
             p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
             # Placed meshes ignore cars and the ball unless told otherwise
             p.bool("BlockRigidBody", True), p.bool("bDisableAllRigidBody", False),
-            channels("Static")], pack("<i", 0))
+            channels("Static"), *material], pack("<i", 0))
         mesh_actors.append(actor)
 
-    p.fill_actor(info, [p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
-                        p.name_("Tag", "WorldInfo")])
+    world_settings = m.world
+    map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
+    p.fill_object(map_info, [p.enum("MirrorFieldType", "EMirrorFieldType", world_settings.mirror_type),
+                             p.int("MirrorFieldXYRotation", world_settings.mirror_rotation)])
+    p.fill_actor(info, [
+        p.struct("DefaultPostProcessSettings", "PostProcessSettings",
+                 [p.vector("Scene_Shadows", world_settings.scene_shadows)]),
+        p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
+        p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
+        p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     p.fill_object(sequence)
     actors = [info, brush, *spawns, pylon, *lights, *mesh_actors]       # the first two have fixed places
     p.fill_object(level, native=b"".join([

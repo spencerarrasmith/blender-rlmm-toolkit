@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What the user can set: scene.rlmm for the whole map, object.rlmm for each object.
+
+Lengths are in Blender units, like everything else in the scene. The exporter converts them.
+"""
+import bpy
+from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
+                       PointerProperty)
+
+
+class RLMM_SceneSettings(bpy.types.PropertyGroup):
+    scene_shadows: FloatVectorProperty(
+        name="Scene Shadows", description="Darkens the shadows of the whole picture. Higher values are darker",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.04, 0.04, 0.04))
+    # The identifiers are Rocket League's own names
+    mirror_field_type: EnumProperty(
+        name="Mirror Field Type", description="How the player spawns are mirrored for the other team",
+        items=(('MFT_None', "None", "Not mirrored: place the spawns of both teams"),
+               ('MFT_X', "X", "Mirrored across the X axis"),
+               ('MFT_Y', "Y", "Mirrored across the Y axis"),
+               ('MFT_XY', "XY", "Mirrored across both axes, as on standard maps"),
+               ('MFT_TeamIndex', "TeamIndex", "Rocket League's TeamIndex mode, which goes by the Team Index of the spawns")),
+        default='MFT_XY')
+    mirror_field_xy_rotation: IntProperty(
+        name="Mirror Field XYRotation", description="How far mirrored spawns are turned, in degrees",
+        min=-360, max=360, default=180)
+    kill_z: FloatProperty(
+        name="Kill Z", description="Anything that falls below this height is destroyed",
+        subtype='DISTANCE', unit='LENGTH', default=-25.0)
+    soft_kill: FloatProperty(
+        name="Soft Kill", description="Written to the world's SoftKill setting, with bSoftKillZ switched on",
+        subtype='DISTANCE', unit='LENGTH', default=-20.0)
+
+
+class RLMM_ObjectSettings(bpy.types.PropertyGroup):
+    # Player spawns
+    team_index: IntProperty(
+        name="Team Index", description="The team that spawns here. Maps usually place the spawns of team 1 and "
+                                       "have the game mirror them for the other",
+        min=0, soft_max=1, max=255, default=1)
+    primary_start: BoolProperty(
+        name="Primary Start", description="Used at kickoff. Standard maps switch this off for four of their nine spawns",
+        default=True)
+    # Pylon
+    field_size: FloatVectorProperty(
+        name="Field Size", description="The pylon's FieldSize setting",
+        subtype='XYZ_LENGTH', unit='LENGTH', size=3, min=0.0, default=(200.0, 200.0, 200.0))
+    field_extent: FloatVectorProperty(
+        name="Field Extent", description="The pylon's FieldExtent setting",
+        subtype='XYZ_LENGTH', unit='LENGTH', size=3, min=0.0, default=(200.0, 200.0, 2.0))
+    # Meshes
+    sticky_wheels: BoolProperty(
+        name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",
+        default=False)
+
+
+_classes = (RLMM_SceneSettings, RLMM_ObjectSettings)
+
+
+def register():
+    for cls in _classes:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.rlmm = PointerProperty(type=RLMM_SceneSettings)
+    bpy.types.Object.rlmm = PointerProperty(type=RLMM_ObjectSettings)
+
+
+def unregister():
+    del bpy.types.Object.rlmm
+    del bpy.types.Scene.rlmm
+    for cls in reversed(_classes):
+        bpy.utils.unregister_class(cls)

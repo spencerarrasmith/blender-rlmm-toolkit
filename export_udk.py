@@ -144,16 +144,18 @@ def _tangents(positions, normals, uv, triangles):
 # ------------------------------------------------------------------ lights
 
 def _light(obj, matrix, scale):
-    """Blender lights fade with the square of the distance, Unreal's to nothing at a set radius, so
-    this can only be close: full brightness, reaching 4 times as far as Blender's light would show
-    a white surface as white."""
+    """A sun's strength is its brightness in Unreal.
+
+    Point and spot lights can only be close, because Blender's fade with the square of the distance
+    and Unreal's to nothing at a set radius: they get a brightness of 1 and reach 4 times as far as
+    Blender's light would show a white surface as white."""
     light = obj.data
     color = Vector(light.color)
     if light.use_temperature:
         color = Vector(a * b for a, b in zip(color, light.temperature_color))
-    peak = max(color)
-    if peak <= 0 or light.energy <= 0:
+    if max(color) <= 0 or light.energy <= 0:
         return None
+    peak = max(1.0, *color)                                     # temperatures can go beyond what fits in a color
     energy = light.energy * 2 ** light.exposure * peak
     turn = matrix.to_3x3()
     result = udk.Light(
@@ -161,7 +163,7 @@ def _light(obj, matrix, scale):
         _rotator(_mirror(turn @ Vector((0, 0, -1))), _mirror(turn @ Vector((0, 1, 0)))),
         tuple(round(255 * (c / peak) ** (1 / 2.2)) for c in color), 1.0, light.use_shadow)
     if light.type == 'SUN':
-        result.brightness = energy / math.pi                    # a strength of pi shows white as white
+        result.brightness = energy
     else:
         result.radius = 4 * math.sqrt(energy) / math.tau * scale
     if light.type == 'SPOT':
@@ -176,10 +178,10 @@ def scene_to_map(context, name):
     """Everything visible in the view layer. Returns (udk.Map, warnings)."""
     for obj in context.objects_in_mode:
         obj.update_from_editmode()
-    settings = context.scene.unit_settings
-    scale = UNITS_PER_METER * (settings.scale_length if settings.system != 'NONE' else 1.0)
+    units = context.scene.unit_settings
+    scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, warnings = [], [], [], [], []
-    shared, taken = {}, {"theworld", "brush"}
+    shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
 
     for instance in context.evaluated_depsgraph_get().object_instances:
         obj, matrix = instance.object, instance.matrix_world.copy()
@@ -188,11 +190,16 @@ def scene_to_map(context, name):
         marker = obj.original.get(TYPE_KEY)
         location = _mirror(matrix.translation) * scale
         turn = matrix.to_3x3()
+        settings = obj.original.rlmm
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
-            spawns.append((tuple(location + Vector((0, 0, SPAWN_HEIGHT))),
-                           _rotator(_mirror(turn @ Vector((0, -1, 0))), _mirror(turn @ Vector((0, 0, 1))))))
+            spawns.append(udk.Spawn(
+                tuple(location + Vector((0, 0, SPAWN_HEIGHT))),
+                _rotator(_mirror(turn @ Vector((0, -1, 0))), _mirror(turn @ Vector((0, 0, 1)))),
+                settings.team_index, settings.primary_start))
         elif marker == PYLON:
-            pylons.append(tuple(location + Vector((0, 0, PYLON_HEIGHT))))
+            pylons.append(udk.Pylon(tuple(location + Vector((0, 0, PYLON_HEIGHT))),
+                                    tuple(v * scale for v in settings.field_size),
+                                    tuple(v * scale for v in settings.field_extent)))
         elif obj.type == 'LIGHT':
             if obj.data.type not in LIGHT_KINDS:
                 warnings.append(f"{obj.name}: {obj.data.type.title()} lights have no Unreal equivalent, skipped")
@@ -217,7 +224,7 @@ def scene_to_map(context, name):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
-            actors += [udk.MeshActor(mesh, *placing) for mesh in meshes]
+            actors += [udk.MeshActor(mesh, *placing, sticky=settings.sticky_wheels) for mesh in meshes]
 
     if len(pylons) != 1:
         raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
@@ -227,7 +234,10 @@ def scene_to_map(context, name):
         warnings.append("There are no meshes to drive on")
     if not lights:
         warnings.append("There are no lights, the map will be dark")
-    return udk.Map(name, pylons[0], spawns, actors, lights), warnings
+    world = context.scene.rlmm
+    return udk.Map(name, pylons[0], spawns, actors, lights, udk.WorldSettings(
+        tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
+        world.kill_z * scale, world.soft_kill * scale)), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
