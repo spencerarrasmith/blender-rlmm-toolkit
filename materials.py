@@ -1,15 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rocket League's surfaces for Blender materials.
 
+Each of the engine's materials has a node group. The group's inputs are the parameters that a material
+instance can change, and its nodes imitate how it looks.
+
 A material's Surface dropdown lists the file's shader node groups, and that is the only part of it an
-add-on can fill. So each of the engine's materials gets a node group with its name. The group's inputs
-are the parameters that a material instance can change, and its nodes imitate how it looks.
+add-on can fill. A group with several outputs shows up as a heading with the outputs as its items. So
+there is one more group, the menu, that has an output for each material and does nothing else. As soon
+as someone picks one, the node gets the group of that material instead. Those groups have names that
+start with a dot, which keeps them out of the dropdown.
 """
 import bpy
 
 from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
+MENU = "Rocket League"                  # the menu's name, and what it has there instead
 
 
 # ------------------------------------------------------------------ building the groups
@@ -123,7 +129,7 @@ def _texture_default(name):
 
 
 def _add_group(parent):
-    tree = bpy.data.node_groups.new(parent, "ShaderNodeTree")
+    tree = bpy.data.node_groups.new("." + parent, "ShaderNodeTree")
     tree[GROUP_KEY] = parent
     tree.interface.new_socket("Surface", in_out='OUTPUT', socket_type="NodeSocketShader")
     for name, parameter in PARENT_MATERIALS[parent].parameters.items():
@@ -140,15 +146,62 @@ def _add_group(parent):
     _NODES[parent](_Builder(tree))
     for column, node in enumerate(tree.nodes):
         node.location = 200 * (column // 6), -180 * (column % 6)
+    return tree
+
+
+def _add_menu():
+    tree = bpy.data.node_groups.new(MENU, "ShaderNodeTree")
+    tree[GROUP_KEY] = MENU
+    for parent in PARENT_MATERIALS:
+        tree.interface.new_socket(parent, in_out='OUTPUT', socket_type="NodeSocketShader")
+
+
+def _find_group(name):
+    return next((tree for tree in bpy.data.node_groups if tree.get(GROUP_KEY) == name and not tree.library), None)
 
 
 @bpy.app.handlers.persistent
-def ensure_groups(*_):
-    """Add the groups this file doesn't have. Blender doesn't save the ones that no material uses."""
-    present = {tree.get(GROUP_KEY) for tree in bpy.data.node_groups}
-    for parent in PARENT_MATERIALS:
-        if parent not in present:
-            _add_group(parent)
+def ensure_menu(*_):
+    """Add the menu if this file doesn't have it. Blender doesn't save it, as no material keeps using it."""
+    if _find_group(MENU) is None:
+        _add_menu()
+    for tree in bpy.data.node_groups:           # from before there was a menu
+        if tree.get(GROUP_KEY) in PARENT_MATERIALS and not tree.name.startswith(".") and not tree.library:
+            tree.name = "." + tree.name
+    apply_choices()
+
+
+# ------------------------------------------------------------------ picking from the menu
+
+def apply_choices():
+    """Give every node that still has the menu the group for the output it was picked by."""
+    for material in bpy.data.materials:
+        tree = material.node_tree
+        for node in tree.nodes if tree and not material.library else ():
+            if node.bl_idname != "ShaderNodeGroup" or not node.node_tree:
+                continue
+            name = node.node_tree.get(GROUP_KEY)
+            if name in PARENT_MATERIALS and not node.label:
+                node.label = name               # or the dropdown would show the dot
+            if name != MENU:
+                continue
+            chosen = next((output for output in node.outputs if output.is_linked), None)
+            if chosen is None:
+                continue                        # just added in the Shader Editor
+            parent, targets = chosen.name, [link.to_socket for link in chosen.links]
+            node.node_tree = _find_group(parent) or _add_group(parent)
+            node.label = parent
+            for target in targets:
+                tree.links.new(node.outputs[0], target)
+
+
+@bpy.app.handlers.persistent
+def _watch_menu(*_):
+    """Runs after every change, so it only checks whether the menu is in use. Changing things has to wait
+    until Blender is done with its update."""
+    menu = _find_group(MENU)
+    if menu and menu.users and not bpy.app.timers.is_registered(apply_choices):
+        bpy.app.timers.register(apply_choices, first_interval=0.0)
 
 
 # ------------------------------------------------------------------ reading materials
@@ -170,7 +223,7 @@ def surface_group(material):
 
 
 def read_parameters(node):
-    """The scalars and vectors of such a node as {name: value}, and the names of inputs with links that can't be used."""
+    """The scalars and vectors of such a node as {name: value}, and the inputs with links that can't be used."""
     values, unusable = {}, []
     for name, parameter in PARENT_MATERIALS[node.node_tree[GROUP_KEY]].parameters.items():
         socket = node.inputs.get(name)
@@ -194,11 +247,14 @@ def read_parameters(node):
 
 
 def register():
-    bpy.app.handlers.load_post.append(ensure_groups)
-    bpy.app.timers.register(ensure_groups, first_interval=0.0)      # for the open file, which is locked until later
+    bpy.app.handlers.load_post.append(ensure_menu)
+    bpy.app.handlers.depsgraph_update_post.append(_watch_menu)
+    bpy.app.timers.register(ensure_menu, first_interval=0.0)        # for the open file, which is locked until later
 
 
 def unregister():
-    if bpy.app.timers.is_registered(ensure_groups):
-        bpy.app.timers.unregister(ensure_groups)
-    bpy.app.handlers.load_post.remove(ensure_groups)
+    for timer in (ensure_menu, apply_choices):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
+    bpy.app.handlers.depsgraph_update_post.remove(_watch_menu)
+    bpy.app.handlers.load_post.remove(ensure_menu)

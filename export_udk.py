@@ -303,6 +303,7 @@ def scene_to_map(context, name):
     """Everything visible in the view layer. Returns (udk.Map, warnings)."""
     for obj in context.objects_in_mode:
         obj.update_from_editmode()
+    materials.apply_choices()
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, warnings = [], [], [], [], [], [], []
