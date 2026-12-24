@@ -1,12 +1,237 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File > Export > Rocket League Map (.udk)"""
+"""File > Export > Rocket League Map (.udk): turns the scene into a Map for udk_writer.
+
+Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated throughout. That
+also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
+"""
+import math
+import re
+from pathlib import Path
+
 import bpy
+import numpy as np
 from bpy.props import StringProperty
 from bpy_extras.io_utils import ExportHelper
+from mathutils import Matrix, Vector
+
+from . import udk_writer as udk
+from .add_objects import PLAYER_SPAWN, PYLON, TYPE_KEY
+
+UNITS_PER_METER = 100.0
+SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
+PYLON_HEIGHT = 53.0
+LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
+
+
+class ExportError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ coordinates
+
+def _mirror(v):
+    return Vector((v.x, -v.y, v.z))
+
+
+def _rotator(forward, up):
+    """The (pitch, yaw, roll) whose X axis is `forward` and Z axis is `up`, both in Unreal space."""
+    x = forward.normalized()
+    z = (up - x * up.dot(x)).normalized()
+    y = z.cross(x)
+    flat = math.hypot(x.x, x.y)
+    pitch = math.atan2(x.z, flat)
+    yaw = math.atan2(x.y, x.x) if flat > 1e-6 else 0.0
+    level_y = Vector((-math.sin(yaw), math.cos(yaw), 0.0))      # the Y axis if there were no roll
+    roll = math.atan2(z.dot(level_y), y.dot(level_y))
+    return tuple(round(angle * 65536 / math.tau) for angle in (pitch, yaw, roll))
+
+
+def _identifier(text, taken):
+    """`text` as an Unreal object name that isn't in `taken` (which ignores case)."""
+    base = re.sub(r"[^A-Za-z0-9_]", "_", text)[:50].strip("_") or "Object"
+    name, number = base, 1
+    while name.lower() in taken:
+        name, number = f"{base}_{number}", number + 1
+    taken.add(name.lower())
+    return name
+
+
+# ------------------------------------------------------------------ meshes
+
+def _meshes(obj, transform, scale, name, taken):
+    """The evaluated object's geometry with `transform` applied, as a list of udk.Mesh.
+
+    More than one when it has too many vertices for 16-bit indices."""
+    mesh = obj.to_mesh()
+    try:
+        if mesh is None:
+            return []
+        mesh.calc_loop_triangles()
+        count = len(mesh.loop_triangles)
+        if not count:
+            return []
+
+        def read(collection, attribute, width, kind=np.float32):
+            values = np.empty(len(collection) * width, kind)
+            collection.foreach_get(attribute, values)
+            return values.reshape(-1, width)
+
+        positions = read(mesh.vertices, "co", 3).astype(np.float64)
+        normals = read(mesh.corner_normals, "vector", 3).astype(np.float64)
+        corners = read(mesh.loop_triangles, "loops", 3, np.int32)
+        corner_vertex = read(mesh.loops, "vertex_index", 1, np.int32)[:, 0]
+        uvs = [read(layer.uv, "vector", 2) for layer in list(mesh.uv_layers)[:udk.MAX_UV_CHANNELS]]
+    finally:
+        obj.to_mesh_clear()
+
+    matrix = np.array(transform.to_3x3(), np.float64)
+    flip = np.array([1.0, -1.0, 1.0])
+    positions = (positions @ matrix.T * flip * scale).astype(np.float32)
+    normals = normals @ np.linalg.inv(matrix) * flip            # inverse transpose
+    normals /= np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None]
+    uvs = [uv * (1, -1) + (0, 1) for uv in uvs] or [np.zeros((len(normals), 2))]
+    if np.linalg.det(matrix) < 0:
+        corners = corners[:, ::-1]                              # a mirrored object shows its faces inside out
+
+    # Triangles without area have no direction to push things out in
+    a, b, c = (positions[corner_vertex[corners[:, k]]].astype(np.float64) for k in range(3))
+    corners = corners[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-6]
+    if not len(corners):
+        return []
+
+    # One vertex for each distinct mix of position, normal and UVs
+    keys = np.concatenate([corner_vertex[:, None], np.round(normals * 127), *(np.round(uv * 4096) for uv in uvs)],
+                          axis=1).astype(np.int64)
+    batches = [corners]
+    if len(np.unique(keys[np.unique(corners)], axis=0)) > udk.MAX_VERTICES:
+        size = udk.MAX_VERTICES // 3
+        batches = [corners[i:i + size] for i in range(0, len(corners), size)]
+    result = []
+    for batch in batches:
+        _, first, index = np.unique(keys[batch.ravel()], axis=0, return_index=True, return_inverse=True)
+        chosen, triangles = batch.ravel()[first], index.reshape(-1, 3)
+        own = positions[corner_vertex[chosen]], normals[chosen], [uv[chosen] for uv in uvs]
+        tangents, signs = _tangents(own[0], own[1], own[2][0], triangles)
+        result.append(udk.Mesh(_identifier(name, taken), own[0], own[1], tangents, signs, own[2], triangles))
+    return result
+
+
+def _tangents(positions, normals, uv, triangles):
+    """Per vertex: the direction U grows in, and the sign of the direction V grows in."""
+    a, b, c = (positions[triangles[:, k]].astype(np.float64) for k in range(3))
+    p, q, r = (uv[triangles[:, k]] for k in range(3))
+    (e1, e2), (d1, d2) = (b - a, c - a), (q - p, r - p)
+    area = (d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])[:, None]
+    sign = np.where(area < 0, -1.0, 1.0)
+    along_u = (e1 * d2[:, 1:] - e2 * d1[:, 1:]) * sign
+    along_v = (e2 * d1[:, :1] - e1 * d2[:, :1]) * sign
+    sums = np.zeros((2, len(positions), 3))
+    for k in range(3):
+        np.add.at(sums[0], triangles[:, k], along_u)
+        np.add.at(sums[1], triangles[:, k], along_v)
+    tangents = sums[0] - normals * np.sum(sums[0] * normals, axis=1)[:, None]
+    length = np.linalg.norm(tangents, axis=1)
+    lost = length < 1e-9                                        # no usable UVs: any direction across will do
+    if lost.any():
+        axis = np.where(np.abs(normals[lost][:, :1]) < 0.9, [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]])
+        tangents[lost] = np.cross(normals[lost], axis)
+        length[lost] = np.linalg.norm(tangents[lost], axis=1)
+    tangents /= length[:, None]
+    signs = np.where(np.sum(np.cross(normals, tangents) * sums[1], axis=1) < 0, -1.0, 1.0)
+    return tangents, signs
+
+
+# ------------------------------------------------------------------ lights
+
+def _light(obj, matrix, scale):
+    """Blender lights fade with the square of the distance, Unreal's to nothing at a set radius, so
+    this can only be close: full brightness, reaching 4 times as far as Blender's light would show
+    a white surface as white."""
+    light = obj.data
+    color = Vector(light.color)
+    if light.use_temperature:
+        color = Vector(a * b for a, b in zip(color, light.temperature_color))
+    peak = max(color)
+    if peak <= 0 or light.energy <= 0:
+        return None
+    energy = light.energy * 2 ** light.exposure * peak
+    turn = matrix.to_3x3()
+    result = udk.Light(
+        LIGHT_KINDS[light.type], tuple(_mirror(matrix.translation) * scale),
+        _rotator(_mirror(turn @ Vector((0, 0, -1))), _mirror(turn @ Vector((0, 1, 0)))),
+        tuple(round(255 * (c / peak) ** (1 / 2.2)) for c in color), 1.0, light.use_shadow)
+    if light.type == 'SUN':
+        result.brightness = energy / math.pi                    # a strength of pi shows white as white
+    else:
+        result.radius = 4 * math.sqrt(energy) / math.tau * scale
+    if light.type == 'SPOT':
+        result.outer_angle = math.degrees(light.spot_size) / 2
+        result.inner_angle = result.outer_angle * (1 - light.spot_blend)
+    return result
+
+
+# ------------------------------------------------------------------ scene
+
+def scene_to_map(context, name):
+    """Everything visible in the view layer. Returns (udk.Map, warnings)."""
+    for obj in context.objects_in_mode:
+        obj.update_from_editmode()
+    settings = context.scene.unit_settings
+    scale = UNITS_PER_METER * (settings.scale_length if settings.system != 'NONE' else 1.0)
+    actors, lights, spawns, pylons, warnings = [], [], [], [], []
+    shared, taken = {}, {"theworld", "brush"}
+
+    for instance in context.evaluated_depsgraph_get().object_instances:
+        obj, matrix = instance.object, instance.matrix_world.copy()
+        if not instance.show_self:
+            continue
+        marker = obj.original.get(TYPE_KEY)
+        location = _mirror(matrix.translation) * scale
+        turn = matrix.to_3x3()
+        if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
+            spawns.append((tuple(location + Vector((0, 0, SPAWN_HEIGHT))),
+                           _rotator(_mirror(turn @ Vector((0, -1, 0))), _mirror(turn @ Vector((0, 0, 1))))))
+        elif marker == PYLON:
+            pylons.append(tuple(location + Vector((0, 0, PYLON_HEIGHT))))
+        elif obj.type == 'LIGHT':
+            if obj.data.type not in LIGHT_KINDS:
+                warnings.append(f"{obj.name}: {obj.data.type.title()} lights have no Unreal equivalent, skipped")
+            elif light := _light(obj, matrix, scale):
+                lights.append(light)
+        elif obj.type == 'MESH':                                # curves, text and such come up as meshes too
+            _, rotation, size = matrix.decompose()
+            straight = min(size) > 1e-6 and all(
+                abs(a - b) < 1e-4 * max(size) for made, row in
+                zip(rotation.to_matrix() @ Matrix.Diagonal(size), turn) for a, b in zip(made, row))
+            if straight:
+                # Unreal can place this itself, so objects with the same geometry share one mesh
+                key = obj.data.as_pointer()
+                if key not in shared:
+                    shared[key] = _meshes(obj, Matrix(), scale, obj.data.name, taken)
+                meshes = shared[key]
+                axes = [_mirror(turn @ Vector(axis)) for axis in ((1, 0, 0), (0, 0, 1))]
+                placing = tuple(location), _rotator(*axes), tuple(size)
+            else:
+                # Sheared, mirrored or flattened: only the geometry itself can hold that
+                if abs(turn.determinant()) < 1e-12:
+                    warnings.append(f"{obj.name}: scaled to nothing, skipped")
+                    continue
+                meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
+            actors += [udk.MeshActor(mesh, *placing) for mesh in meshes]
+
+    if len(pylons) != 1:
+        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
+    if not spawns:
+        raise ExportError("A map needs a Player Spawn (Add > Rocket League > Player Spawn)")
+    if not actors:
+        warnings.append("There are no meshes to drive on")
+    if not lights:
+        warnings.append("There are no lights, the map will be dark")
+    return udk.Map(name, pylons[0], spawns, actors, lights), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
-    """Export the scene as a Rocket League map (not implemented yet)"""
+    """Export everything visible as a Rocket League map"""
     bl_idname = "rlmm.export_udk"
     bl_label = "Export UDK"
 
@@ -14,9 +239,19 @@ class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
     filter_glob: StringProperty(default="*.udk", options={'HIDDEN'})
 
     def execute(self, context):
-        # TODO: gather the scene's meshes and write the package to self.filepath.
-        self.report({'WARNING'}, "UDK export is not implemented yet, no file was written")
-        return {'CANCELLED'}
+        path = Path(bpy.path.abspath(self.filepath))
+        try:
+            scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()))
+            data = udk.write_map(scene_map)
+            path.write_bytes(data)
+        except (ExportError, OSError) as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        for warning in warnings:
+            self.report({'WARNING'}, warning)
+        self.report({'INFO'}, f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights and "
+                              f"{len(scene_map.spawns)} player spawns to {path.name}")
+        return {'FINISHED'}
 
 
 def _draw_menu_item(self, context):

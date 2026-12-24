@@ -1,0 +1,491 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes Rocket League maps as uncompressed UE3 packages (version 868, what UDK 2015 saves).
+
+Knows nothing about Blender. Everything here is in Unreal space: left-handed, Z up, 1 unit = 1 cm,
+rotators as (pitch, yaw, roll) with 65536 to a full turn.
+
+A package is a list of names, a list of imports (objects in other packages, referred to by name)
+and a list of exports (objects stored here). References are 0 for none, +N for export N and -N for
+import N. An object is its NetIndex, its properties that differ from the class defaults, and then
+native data whose layout depends on the class.
+"""
+import hashlib
+import struct
+from dataclasses import dataclass, field
+
+import numpy as np
+
+pack = struct.pack
+
+# Object flags, as UDK sets them
+ACTOR = 0x0207000100000000              # has a script state frame
+INNER = 0x0007000100000000
+EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
+EDITOR_INNER = 0x0004000100000000
+ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
+
+MAX_VERTICES = 65535                    # index buffers are 16-bit
+MAX_UV_CHANNELS = 4
+MAX_LEAF_TRIANGLES = 5
+PHYSX_DATA_VERSION = 34079889
+
+
+# ------------------------------------------------------------------ what a map is made of
+
+@dataclass
+class Mesh:
+    """Triangles are clockwise seen from the front."""
+    name: str
+    positions: np.ndarray               # (vertices, 3)
+    normals: np.ndarray                 # (vertices, 3)
+    tangents: np.ndarray                # (vertices, 3)
+    binormal_signs: np.ndarray          # (vertices,) of -1 or 1
+    uvs: list                           # one (vertices, 2) array per channel, at least one
+    triangles: np.ndarray               # (triangles, 3)
+
+
+@dataclass
+class MeshActor:
+    mesh: Mesh
+    location: tuple
+    rotation: tuple = (0, 0, 0)
+    scale: tuple = (1.0, 1.0, 1.0)
+
+
+@dataclass
+class Light:
+    kind: str                           # "PointLight", "SpotLight" or "DirectionalLight"
+    location: tuple
+    rotation: tuple                     # shines along its own +X
+    color: tuple                        # (r, g, b), 0 to 255
+    brightness: float
+    shadows: bool = True
+    radius: float = 1024.0              # point and spot
+    inner_angle: float = 0.0            # spot, degrees from the axis
+    outer_angle: float = 44.0
+
+
+@dataclass
+class Map:
+    name: str
+    pylon: tuple                        # location; the ball spawns here
+    spawns: list                        # (location, rotation) pairs, at least one
+    actors: list = field(default_factory=list)
+    lights: list = field(default_factory=list)
+
+
+# ------------------------------------------------------------------ package
+
+def _fstring(text):
+    return pack("<i", len(text) + 1) + text.encode("latin-1") + b"\0" if text else pack("<i", 0)
+
+
+class _Package:
+    def __init__(self):
+        self._names, self._imports, self._import_refs, self._exports = {}, [], {}, []
+        self._guid_count = 0
+
+    # -- names
+
+    def name(self, text):
+        """A name is an index and a number: Wall_2 is stored as ("Wall", 3)."""
+        base, _, tail = text.rpartition("_")
+        number = 0
+        if base and tail.isdigit() and str(int(tail)) == tail and len(tail) < 9:
+            text, number = base, int(tail) + 1
+        return pack("<2i", self._names.setdefault(text, len(self._names)), number)
+
+    # -- objects
+
+    def import_(self, *path):
+        """path: (class package, class, name) from the outermost package inwards. Returns a reference."""
+        outer = 0
+        for class_package, class_name, name in path:
+            key = (outer, class_name, name)
+            if key not in self._import_refs:
+                self._imports.append(self.name(class_package) + self.name(class_name)
+                                     + pack("<i", outer) + self.name(name))
+                self._import_refs[key] = -len(self._imports)
+            outer = self._import_refs[key]
+        return outer
+
+    def class_(self, package, name):
+        return self.import_(("Core", "Package", package), ("Core", "Class", name))
+
+    def default(self, package, owner, component_class, component):
+        """A component in a class's defaults, which placed components inherit from."""
+        return self.import_(("Core", "Package", package), (package, owner, f"Default__{owner}"),
+                            ("Engine", component_class, component))
+
+    def export(self, class_ref, outer, name, flags, archetype=0):
+        """Reserve an object, so others can refer to it before its contents are known."""
+        self._exports.append({"class": class_ref, "outer": outer, "name": self.name(name), "flags": flags,
+                              "archetype": archetype, "body": None, "net_index": 0, "bulk": []})
+        return len(self._exports)
+
+    def _fill(self, ref, prefix, props, native, bulk=()):
+        body = prefix + pack("<i", 0) + b"".join(props) + self.name("None")
+        self._exports[ref - 1].update(body=body + native, net_index=len(prefix),
+                                      bulk=[len(body) + at for at in bulk])
+
+    def fill_object(self, ref, props=(), native=b"", bulk=()):
+        """`bulk`: where in `native` the bulk data headers are; their file offsets are filled in later."""
+        self._fill(ref, b"", props, native, bulk)
+
+    def fill_component(self, ref, props=(), native=b""):
+        self._fill(ref, pack("<i", 0), props, native)
+
+    def fill_actor(self, ref, props=(), native=b""):
+        cls = self._exports[ref - 1]["class"]
+        #            node, state node, probe mask, latent action, state stack, offset
+        self._fill(ref, pack("<2iIHii", cls, cls, 0xFFFFFFFF, 0, 0, -1), props, native)
+
+    # -- properties
+
+    def _tag(self, name, kind, value, extra=b""):
+        return self.name(name) + self.name(kind) + pack("<2i", len(value), 0) + extra + value
+
+    def bool(self, name, value):
+        return self._tag(name, "BoolProperty", b"", pack("<B", bool(value)))    # the value is in the tag
+
+    def byte(self, name, value):
+        return self._tag(name, "ByteProperty", pack("<B", value), self.name("None"))
+
+    def int(self, name, value):
+        return self._tag(name, "IntProperty", pack("<i", value))
+
+    def float(self, name, value):
+        return self._tag(name, "FloatProperty", pack("<f", value))
+
+    def object(self, name, ref):
+        return self._tag(name, "ObjectProperty", pack("<i", ref))
+
+    def objects(self, name, refs):
+        return self._tag(name, "ArrayProperty", pack(f"<{len(refs) + 1}i", len(refs), *refs))
+
+    def name_(self, name, value):
+        return self._tag(name, "NameProperty", self.name(value))
+
+    def struct(self, name, kind, value):
+        """`value`: packed bytes for the simple structs, a list of properties for the others."""
+        if not isinstance(value, bytes):
+            value = b"".join(value) + self.name("None")
+        return self._tag(name, "StructProperty", value, self.name(kind))
+
+    def vector(self, name, value):
+        return self.struct(name, "Vector", pack("<3f", *value))
+
+    def rotator(self, name, value):
+        return self.struct(name, "Rotator", pack("<3i", *value))
+
+    def guid(self, name):
+        return self.struct(name, "Guid", self.new_guid())
+
+    def new_guid(self):
+        """Unique within the map, but the same every time the same map is written."""
+        self._guid_count += 1
+        return hashlib.md5(b"%d %d" % (self._guid_count, len(self._names))).digest()
+
+    # -- file
+
+    def _summary(self, size, offsets, guid):
+        names, imports, exports, depends = offsets
+        return b"".join([
+            pack("<I2Hi", 0x9E2A83C1, 868, 0, size), _fstring("None"),
+            pack("<I", 0x00020001),                                     # allow download, contains map
+            pack("<7i", len(self._names), names, len(self._exports), exports,
+                 len(self._imports), imports, depends),
+            pack("<4i", size, 0, 0, 0),                                 # guid tables and thumbnails: none
+            guid, pack("<4i", 1, len(self._exports), len(self._names), len(self._exports)),
+            pack("<2i", 12791, 0), pack("<2i", 0, 0),                   # engine, cooker; not compressed
+            guid[:4], pack("<2i", 0, 0)])
+
+    def to_bytes(self):
+        names = b"".join(_fstring(n) + pack("<Q", 0x0007001000000000) for n in self._names)
+        imports = b"".join(self._imports)
+        start = len(self._summary(0, (0, 0, 0, 0), bytes(16)))
+        at_imports = start + len(names)
+        at_exports = at_imports + len(imports)
+        at_depends = at_exports + 68 * len(self._exports)
+        depends = pack("<i", 0) * len(self._exports)
+        size = at_depends + len(depends)
+
+        table, bodies, offset = [], [], size
+        for index, e in enumerate(self._exports):
+            body = bytearray(e["body"])
+            struct.pack_into("<i", body, e["net_index"], index)
+            for at in e["bulk"]:
+                struct.pack_into("<i", body, at + 12, offset + at + 16)     # the payload's file offset
+            table.append(pack("<3i", e["class"], 0, e["outer"]) + e["name"]
+                         + pack("<iQ2iIi", e["archetype"], e["flags"], len(body), offset, 0, 0) + bytes(20))
+            bodies.append(bytes(body))
+            offset += len(body)
+        rest = b"".join([names, imports, *table, depends, *bodies])
+        guid = hashlib.md5(rest).digest()
+        return self._summary(size, (start, at_imports, at_exports, at_depends), guid) + rest
+
+
+# ------------------------------------------------------------------ static meshes
+
+def _bulk_array(element_size, data):
+    return pack("<2i", element_size, len(data) // element_size) + data
+
+
+def _packed_normals(vectors, w):
+    out = np.empty((len(vectors), 4), np.uint8)
+    out[:, :3] = np.clip(vectors * 127.5 + 127.5, 0, 255)               # truncated, as UDK does
+    out[:, 3] = w
+    return out
+
+
+def _collision_tree(positions, triangles):
+    """Compact kDOP tree: returns (nodes, triangles in leaf order).
+
+    A complete binary tree that halves the triangles, along the axis they spread most on, until a
+    leaf holds at most 5. Leaves aren't stored. A node has one byte per side of its box (3 mins, 3
+    maxs): at most one child is inset there, 128+q for the first and 127-q for the second, by q/127
+    of the box's size. Rounding down keeps boxes slightly too big. A zeroed spare ends the array.
+    """
+    corners = positions[triangles].astype(np.float64)
+    low, high, centers = corners.min(axis=1), corners.max(axis=1), corners.mean(axis=1)
+    leaves = 1
+    while leaves * MAX_LEAF_TRIANGLES < len(triangles):
+        leaves *= 2
+    nodes = np.zeros((leaves, 6), np.uint8)
+    order = []
+
+    def visit(node, ids, box):
+        if node >= leaves - 1:
+            order.append(ids)
+            return
+        spread = centers[ids]
+        axis = int(np.argmax(spread.max(axis=0) - spread.min(axis=0)))
+        ids = ids[np.argsort(spread[:, axis], kind="stable")]
+        half = (len(ids) + 1) // 2
+        halves = ids[:half], ids[half:]
+        exact = [(low[h].min(axis=0), high[h].max(axis=0)) for h in halves]
+        children = [[box[0].copy(), box[1].copy()] for _ in halves]
+        for k in range(3):
+            size = box[1][k] - box[0][k]
+            for side in (0, 1):
+                if size <= 0:
+                    nodes[node, side * 3 + k] = 1                       # flat: any inset is zero
+                    continue
+                insets = [abs(e[side][k] - box[side][k]) for e in exact]
+                child = 0 if insets[0] >= insets[1] else 1
+                q = max(0, int(insets[child] / size * 127) - 1)
+                nodes[node, side * 3 + k] = 128 + q if child == 0 else 127 - q
+                children[child][side][k] += (1 - 2 * side) * size * q / 127
+        for c in (0, 1):
+            visit(2 * node + 1 + c, halves[c], children[c])
+
+    visit(0, np.arange(len(triangles)), (low.min(axis=0), high.max(axis=0)))
+    return nodes, triangles[np.concatenate(order)]
+
+
+def _streaming_factor(positions, uv, triangles):
+    """World units per unit of UV."""
+    a, b, c = (positions[triangles[:, k]].astype(np.float64) for k in range(3))
+    world = np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()
+    p, q, r = (uv[triangles[:, k]].astype(np.float64) for k in range(3))
+    q, r = q - p, r - p
+    texture = np.abs(q[:, 0] * r[:, 1] - q[:, 1] * r[:, 0]).sum()
+    return float(np.sqrt(world / texture)) if texture > 1e-12 else 0.0
+
+
+# FStaticMeshTriangle: the source geometry, which UDK rebuilds the mesh from
+_RAW_TRIANGLE = np.dtype([
+    ("positions", "<f4", (3, 3)), ("uvs", "<f4", (3, 8, 2)), ("colors", "u1", 12),
+    ("material", "<i4"), ("fragment", "<i4"), ("smoothing", "<u4"), ("num_uvs", "<i4"),
+    ("tangent_x", "<f4", (3, 3)), ("tangent_y", "<f4", (3, 3)), ("tangent_z", "<f4", (3, 3)),
+    ("override_basis", "<i4"), ("explicit_normals", "<i4")])
+
+
+def _static_mesh(mesh, guid):
+    """Native data of a StaticMesh, and where in it the bulk data header is."""
+    positions, triangles = mesh.positions.astype("<f4"), mesh.triangles
+    count, uvs = len(positions), mesh.uvs[:MAX_UV_CHANNELS]
+    low, high = positions.min(axis=0), positions.max(axis=0)
+    center = (low + high) / 2
+    radius = float(np.linalg.norm(positions - center, axis=1).max())
+    nodes, tree_triangles = _collision_tree(positions, triangles)
+    tree = np.zeros((len(triangles), 4), "<u2")                         # 3 vertices, material
+    tree[:, :3] = tree_triangles
+
+    raw = np.zeros(len(triangles), _RAW_TRIANGLE)
+    raw["positions"] = positions[triangles]
+    for channel, uv in enumerate(uvs):
+        raw["uvs"][:, :, channel] = uv[triangles]
+    raw["colors"], raw["num_uvs"], raw["explicit_normals"] = 255, len(uvs), 1
+    raw["tangent_z"] = mesh.normals[triangles]
+    raw = raw.tobytes()
+
+    out = [
+        pack("<7f", *center, *((high - low) / 2), radius),
+        pack("<i", 0),                                                  # body setup: none, collide per triangle
+        pack("<6f", *low, *high), _bulk_array(6, nodes.tobytes()), _bulk_array(8, tree.tobytes()),
+        pack("<i", 18), bytes(16),                                      # version, unused
+        pack("<i", 1)]                                                  # one level of detail
+    bulk_at = sum(map(len, out))
+    out += [pack("<I3i", 0, len(triangles), len(raw), 0), raw,
+            # one section: material (none), collision x2, shadows, first index, triangles, vertex range, index
+            pack("<10i", 1, 0, 1, 1, 1, 0, len(triangles), 0, count - 1, 0),
+            pack("<3iB", 1, 0, len(triangles), 0)]
+
+    stride = 8 + 4 * len(uvs)
+    vertices = np.empty((count, stride), np.uint8)
+    vertices[:, 0:4] = _packed_normals(mesh.tangents, 128)
+    vertices[:, 4:8] = _packed_normals(mesh.normals, np.where(mesh.binormal_signs > 0, 255, 0))
+    for channel, uv in enumerate(uvs):
+        halves = np.ascontiguousarray(uv.astype("<f2"))
+        vertices[:, 8 + 4 * channel:12 + 4 * channel] = halves.view(np.uint8).reshape(count, 4)
+    out += [pack("<2i", 12, count), _bulk_array(12, positions.tobytes()),
+            pack("<4i", len(uvs), stride, count, 0), _bulk_array(stride, vertices.tobytes()),
+            pack("<3i", 0, 0, count)]                                   # no vertex colours
+
+    edges = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    # Only used by tessellated materials: corners, edges, corners again.
+    adjacency = triangles[:, [0, 1, 2, 0, 1, 1, 2, 2, 0, 0, 1, 2]]
+    out += [_bulk_array(2, i.astype("<u2").tobytes()) for i in (triangles, edges, adjacency)]
+
+    factors = [_streaming_factor(positions, uv, triangles) for uv in uvs]
+    out += [pack("<i", 1), bytes(24), guid, pack("<2i", 3, 4),
+            pack("<4f", *(factors + [0.0] * 4)[:4]), pack("<3i", 1, 0, 0)]
+    return b"".join(out), bulk_at
+
+
+# ------------------------------------------------------------------ the map
+
+def _empty_model(ref, polys, guid):
+    """Native data of a BSP model with nothing in it."""
+    return b"".join([
+        bytes(28), pack("<6i", 12, 0, 12, 0, 64, 0), pack("<4i", ref, 0, 24, 0), pack("<3i", 4, 0, polys),
+        pack("<4i", 4, 0, 4, 0), pack("<2i", 1, 1), pack("<2i", 4, 0), pack("<3i", 0, 36, 0),
+        guid, pack("<i", 0)])
+
+
+def write_map(m):
+    """The bytes of a .udk file."""
+    p = _Package()
+    engine, game = (lambda n: p.class_("Engine", n)), (lambda n: p.class_("tagame", n))
+    channels = lambda *names: p.struct("LightingChannels", "LightingChannelContainer",
+                                       [p.bool(n, True) for n in ("bInitialized", *names)])
+
+    world = p.export(engine("World"), 0, "TheWorld", INNER)
+    level = p.export(engine("Level"), world, "PersistentLevel", INNER)
+    info = p.export(engine("WorldInfo"), level, "WorldInfo_0", ACTOR)
+    sequence = p.export(engine("Sequence"), level, "Main_Sequence", INNER)
+
+    # The level's BSP and the editor's builder brush, both empty. UDK expects both to exist.
+    models = []
+    for model_name, outer in (("Model_0", level), ("Brush", 0)):
+        model = p.export(engine("Model"), outer, model_name, INNER)
+        polys = p.export(engine("Polys"), outer, f"Polys_{len(models)}", INNER)
+        p.fill_object(model, native=_empty_model(model, polys, p.new_guid()))
+        p.fill_object(polys, native=pack("<3i", 0, 0, polys))
+        models.append(model)
+    brush = p.export(engine("Brush"), level, "Brush_0", EDITOR_ACTOR)
+    brush_component = p.export(engine("BrushComponent"), brush, "BrushComponent_0", EDITOR_INNER,
+                               p.default("Engine", "Brush", "BrushComponent", "BrushComponent0"))
+    p.fill_actor(brush, [p.object("Brush", models[1]), p.object("BrushComponent", brush_component),
+                         p.name_("Tag", "Brush"), p.object("CollisionComponent", brush_component)])
+    p.fill_component(brush_component, [p.object("Brush", models[1]), p.object("ReplacementPrimitive", 0),
+                                       channels("Dynamic")], pack("<i", 0))
+
+    # Player spawns, linked in a chain that ends at the pylon
+    def helper(owner, owner_class, cls, name, default, flags, *props):
+        ref = p.export(engine(cls), owner, name, flags, p.default("tagame", owner_class, cls, default))
+        p.fill_component(ref, [*props, p.object("ReplacementPrimitive", 0), channels("Dynamic")])
+        return ref
+
+    spawns = [p.export(game("PlayerStart_TA"), level, f"PlayerStart_TA_{i}", ACTOR) for i in range(len(m.spawns))]
+    pylon = p.export(game("Pylon_Soccar_TA"), level, "Pylon_Soccar_TA_0", ACTOR)
+    for i, (spawn, (location, rotation)) in enumerate(zip(spawns, m.spawns)):
+        cylinder = helper(spawn, "PlayerStart_TA", "CylinderComponent", f"CylinderComponent_{i}",
+                          "CollisionCylinder", INNER)
+        p.fill_actor(spawn, [
+            p.bool("bPathsChanged", True), p.object("nextNavigationPoint", [*spawns, pylon][i + 1]),
+            p.object("CylinderComponent", cylinder), p.guid("NavGuid"),
+            p.vector("Location", location), p.rotator("Rotation", rotation),
+            p.name_("Tag", "PlayerStart_TA"), p.object("CollisionComponent", cylinder)])
+
+    cylinder = helper(pylon, "Pylon_Soccar_TA", "CylinderComponent", f"CylinderComponent_{len(spawns)}",
+                      "CollisionCylinder", INNER)
+    preview = helper(pylon, "Pylon_Soccar_TA", "DrawPylonRadiusComponent", "DrawPylonRadiusComponent_0",
+                     "DrawPylonRadius0", EDITOR_INNER, p.float("SphereRadius", 2048.0))
+    rendering = helper(pylon, "Pylon_Soccar_TA", "NavMeshRenderingComponent", "NavMeshRenderingComponent_0",
+                       "NavMeshRenderer", EDITOR_INNER)
+    x, y, z = m.pylon
+    p.fill_actor(pylon, [
+        # Field settings from a map that is known to work
+        p.rotator("FieldOrientation", (0, 16384, 0)), p.vector("FieldSize", (20000.0, 20000.0, 20000.0)),
+        p.vector("FieldExtent", (20000.0, 20000.0, 200.0)), p.vector("FieldCenter", (x, y, z + 47.0)),
+        p.objects("SpawnPoints", spawns), p.object("PylonRadiusPreview", preview),
+        p.object("RenderingComp", rendering), p.byte("NavMeshGenerator", 1), p.bool("bPathsChanged", True),
+        p.object("CylinderComponent", cylinder), p.guid("NavGuid"), p.vector("Location", m.pylon),
+        p.vector("DrawScale3D", (4.883315, 4.919111, 1.305626)),
+        p.name_("Tag", "Pylon_Soccar_TA"), p.object("CollisionComponent", cylinder)],
+        pack("<2i", 0, 0))                                              # no navigation mesh
+
+    # Lights
+    lights = []
+    for i, light in enumerate(m.lights):
+        kind = f"{light.kind}Component"
+        actor = p.export(engine(light.kind), level, f"{light.kind}_{i}", ACTOR)
+        component = p.export(engine(kind), actor, f"{kind}_{i}", INNER,
+                             p.default("Engine", light.kind, kind, f"{kind}0"))
+        p.fill_actor(actor, [p.object("LightComponent", component), p.vector("Location", light.location),
+                             p.rotator("Rotation", light.rotation), p.name_("Tag", light.kind)])
+        props = [p.guid("LightGuid"), p.guid("LightmapGuid"), p.float("Brightness", light.brightness),
+                 p.struct("LightColor", "Color", bytes([*reversed(light.color), 0])),     # B, G, R, A
+                 *(p.bool(n, light.shadows) for n in ("CastShadows", "CastStaticShadows", "CastDynamicShadows")),
+                 channels("BSP", "Static", "Dynamic")]
+        if light.kind != "DirectionalLight":
+            props.append(p.float("Radius", light.radius))
+        if light.kind == "SpotLight":
+            props += [p.float("InnerConeAngle", light.inner_angle), p.float("OuterConeAngle", light.outer_angle)]
+        p.fill_component(component, props)
+        lights.append(actor)
+
+    # Meshes, each stored once however often it's placed
+    mesh_refs, mesh_actors = {}, []
+    collision = [p.bool(n, False) for n in
+                 ("UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision")]
+    for i, placed in enumerate(m.actors):
+        if id(placed.mesh) not in mesh_refs:
+            ref = mesh_refs[id(placed.mesh)] = p.export(engine("StaticMesh"), 0, placed.mesh.name, ASSET)
+            native, bulk_at = _static_mesh(placed.mesh, p.new_guid())
+            p.fill_object(ref, collision, native, [bulk_at])
+        actor = p.export(engine("StaticMeshActor"), level, f"StaticMeshActor_{i}", ACTOR)
+        component = p.export(engine("StaticMeshComponent"), actor, f"StaticMeshComponent_{i}", INNER,
+                             p.default("Engine", "StaticMeshActor", "StaticMeshComponent", "StaticMeshComponent0"))
+        props = [p.object("StaticMeshComponent", component), p.vector("Location", placed.location)]
+        if any(placed.rotation):
+            props.append(p.rotator("Rotation", placed.rotation))
+        if any(abs(s - 1) > 1e-6 for s in placed.scale):
+            props.append(p.vector("DrawScale3D", placed.scale))
+        p.fill_actor(actor, [*props, p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
+        p.fill_component(component, [
+            p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3),
+            p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
+            # Placed meshes ignore cars and the ball unless told otherwise
+            p.bool("BlockRigidBody", True), p.bool("bDisableAllRigidBody", False),
+            channels("Static")], pack("<i", 0))
+        mesh_actors.append(actor)
+
+    p.fill_actor(info, [p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
+                        p.name_("Tag", "WorldInfo")])
+    p.fill_object(sequence)
+    actors = [info, brush, *spawns, pylon, *lights, *mesh_actors]       # the first two have fixed places
+    p.fill_object(level, native=b"".join([
+        pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
+        _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL
+        pack("<4i", models[0], 0, 1, sequence),
+        pack("<2i", 0, 0), pack("<5i", 16, 0, 0, 12, 0),                # texture streaming, unknown: empty
+        # Cooked PhysX collision: empty, the game builds it from the meshes when the map loads
+        pack("<2i", 1, 0), pack("<4i", 0, 0, 0, 0), pack("<2i", 0, PHYSX_DATA_VERSION), pack("<3i", 0, 0, 0),
+        pack("<6i", spawns[0], pylon, 0, 0, pylon, pylon),              # navigation, cover and pylon lists
+        bytes(16), bytes(4), bytes(73)]))                               # cross-level links, baked lighting: none
+    p.fill_object(world, native=pack("<2i", level, 0) + pack("<3f3if", 0, 0, 1000, 0, 0, 0, 10000) * 4 + bytes(8))
+    return p.to_bytes()
