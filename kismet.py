@@ -17,7 +17,7 @@ import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty, StringProperty)
 
-from . import icons, udk_writer as udk
+from . import udk_writer as udk
 
 _DATA = json.loads((Path(__file__).parent / "assets" / "kismet_nodes.json").read_text("utf-8"))
 NODES = {node["class"]: node for node in _DATA["nodes"]}
@@ -90,6 +90,22 @@ DISABLED = {
     "SeqAct_SubstanceRender",
     # "SeqEvent_Touch",                 # what trigger volumes set off
 }
+
+
+# In UDK, a line between a node and a variable can mean either direction. Here, what a node writes is one of its
+# outputs, and what it reads is an input. UDK's own mark for that, bWriteable, isn't set correctly everywhere.
+_WRITTEN = {("SeqAct_GetVectorComponents", "X"), ("SeqAct_GetVectorComponents", "Y"),
+            ("SeqAct_GetVectorComponents", "Z"), ("SeqAct_GetWeatherEnabled_TA", "Enabled"),
+            ("SeqAct_SetObject", "Target"), ("SeqAct_SpawnActor_TA", "Spawned Actor"),
+            ("SeqAct_SpawnFXActor_TA", "Spawned FXActor"),
+            ("SeqAct_Toggle", "Bool"), ("SeqAct_ToggleHidden", "Bool"), ("SeqAct_ToggleHiddenGame", "Bool")}
+_READ = {("SeqAct_CheckRotationAngle_TA", "Actor To Check"), ("SeqAct_Deproject", "X"), ("SeqAct_Deproject", "Y"),
+         ("SeqAct_GetFTEState_TA", "CheckpointName"), ("SeqAct_IsInObjectList", "ObjectListVar"),
+         ("SeqAct_SetBreakoutBallCharge_TA", "Charge"), ("SeqAct_SetBreakoutBallCharge_TA", "Team"),
+         ("SeqAct_SetBreakoutTileDamage_TA", "Damage"), ("SeqAct_SetLocation", "Target")}
+# Variables that nothing can be written to
+_FIXED = {"InterpData", "SeqVar_ObjectVolume", "SeqVar_RandomFloat", "SeqVar_RandomInt"}
+VALUE, ASSIGN = "Value", "Assign"       # the connectors of variables
 
 
 def _is_a(cls, base):
@@ -314,7 +330,7 @@ class RLMM_KismetVariable(_Socket, bpy.types.NodeSocket):
         layout.label(text=text)
 
     def draw_color(self, context, node):
-        expected = getattr(node, "ExpectedType", self.expected) if self.is_output else self.expected
+        expected = getattr(node, "ExpectedType", self.expected)         # some stand for another variable
         if expected not in NODES:
             return self.simple_color
         return (*_color(NODES[expected]["color"], 0.8, 0.2), 1.0)
@@ -350,17 +366,18 @@ class _KismetNode:
         data = self.data
         for link in data.get("inputs", ()):
             self.add_impulse(self.inputs, link)
-        for link in data.get("variables", ()):
-            self.add_variable(link)
-        for name in data.get("events", ()):
-            self.inputs.new(RLMM_KismetEvent.__name__, name, use_multi_input=True).display_shape = 'DIAMOND'
         for link in data.get("outputs", ()):
             self.add_impulse(self.outputs, link)
+        for link in data.get("variables", ()):
+            self.add_variable(link, self.writes(link))
+        for name in data.get("events", ()):
+            self.inputs.new(RLMM_KismetEvent.__name__, name, use_multi_input=True).display_shape = 'DIAMOND'
         if data["kind"] == "Event":
             self.outputs.new(RLMM_KismetEvent.__name__, "Event").display_shape = 'DIAMOND'
         if data["kind"] == "Variable":
-            socket = self.outputs.new(RLMM_KismetVariable.__name__, "Value")
-            socket.expected = self.udk_class
+            if self.udk_class not in _FIXED:
+                self.add_variable({"name": ASSIGN, "type": self.udk_class})
+            self.add_variable({"name": VALUE, "type": self.udk_class}, True)
         for name, _, kind, default, *_ in data["settings"]:
             _set_default(self, name, kind, default)
         self.use_custom_color = True
@@ -376,13 +393,40 @@ class _KismetNode:
         socket.hide = link.get("hidden", False)
         return socket
 
-    def add_variable(self, link):
-        socket = self.inputs.new(RLMM_KismetVariable.__name__, link["name"], use_multi_input=link.get("max", 255) != 1)
+    def add_variable(self, link, output=False):
+        if output:
+            socket = self.outputs.new(RLMM_KismetVariable.__name__, link["name"])
+        else:
+            socket = self.inputs.new(RLMM_KismetVariable.__name__, link["name"],
+                                     use_multi_input=link.get("max", 255) != 1)
         socket.expected, socket.setting = link["type"], link.get("property", "")
         socket.writes = link.get("writes", False)
-        socket.display_shape = 'DIAMOND' if socket.writes else 'CIRCLE'
         socket.hide = link.get("hidden", False)
         return socket
+
+    def writes(self, link):
+        """Whether this node writes to the variables of a connector, instead of reading them."""
+        key = self.udk_class, link["name"]
+        if self.data["kind"] == "Event":                # what happened, unless it's one of the event's settings
+            return link.get("property") not in {name for name, *_ in self.data["settings"]}
+        return key in _WRITTEN or link.get("writes", False) and key not in _READ
+
+    def variable_sockets(self):
+        return [socket for socket in (*self.inputs, *self.outputs) if socket.bl_idname == RLMM_KismetVariable.__name__]
+
+    def turn(self, socket):
+        """Move a connector for variables to the other side, with its links."""
+        output, links = not socket.is_output, self.id_data.links
+        others = [link.to_node for link in links if link.from_socket == socket] + [
+            start.node for link in links if link.to_socket == socket for start in _origins(link.from_socket)]
+        new = self.add_variable({"name": socket.name, "type": socket.expected, "property": socket.setting,
+                                 "writes": socket.writes, "hidden": socket.hide}, output)
+        for node in others:
+            if output and isinstance(node, _KismetNode) and ASSIGN in node.inputs:
+                links.new(new, node.inputs[ASSIGN])
+            elif not output and isinstance(node, _KismetNode) and VALUE in node.outputs:
+                links.new(node.outputs[VALUE], new)
+        (self.outputs if socket.is_output else self.inputs).remove(socket)
 
     def sync(self):
         """Match the connectors to the settings, for nodes where those decide how many there are."""
@@ -467,16 +511,20 @@ def _shown(owner, name):
 
 
 def _match(sockets, names, add, rename=False):
-    """Give `sockets` these names. Links stay with the name, or with the position if `rename`."""
-    if [socket.name for socket in sockets] == names:
-        return
+    """Give `sockets` these names. Links stay with the name, or with the position if `rename`, which is only for the
+    impulses among them."""
     if rename:
-        while len(sockets) > len(names):
-            sockets.remove(sockets[-1])
-        for socket, name in zip(sockets, names):
-            socket.name = name
-        for name in names[len(sockets):]:
-            add(name)
+        impulses = [socket for socket in sockets if socket.bl_idname == RLMM_KismetImpulse.__name__]
+        for name, socket in zip(names, impulses):
+            if socket.name != name:
+                socket.name = name
+        for i in reversed(range(len(names), len(impulses))):            # they come first
+            sockets.remove(sockets[i])
+        for i in range(len(impulses), len(names)):
+            add(names[i])
+            sockets.move(len(sockets) - 1, i)
+        return
+    if [socket.name for socket in sockets] == names:
         return
     for socket in list(sockets):
         if socket.name not in names:
@@ -508,20 +556,25 @@ class _SequenceNode(_KismetNode):
             return list(dict.fromkeys(getattr(node, label) for node in inside if node.bl_idname == PREFIX + cls))
         inputs = names("SeqEvent_SequenceActivated", "InputLabel")
         outputs = names("SeqAct_FinishSequence", "OutputLabel")
-        variables = {node.VariableLabel: node.ExpectedType for node in inside
-                     if node.bl_idname == PREFIX + "SeqVar_External" and node.VariableLabel not in inputs}
+        variables, written = {}, set()
+        for node in inside:
+            if node.bl_idname == PREFIX + "SeqVar_External" and node.VariableLabel not in (*inputs, *outputs):
+                variables[node.VariableLabel] = node.ExpectedType
+                if ASSIGN in node.inputs and node.inputs[ASSIGN].is_linked:
+                    written.add(node.VariableLabel)
+        for socket in self.variable_sockets():
+            if socket.name in variables and socket.is_output != (socket.name in written):
+                self.turn(socket)
 
-        def add_input(name):
-            if name in inputs:
-                self.add_impulse(self.inputs, {"name": name})
-            else:
-                self.add_variable({"name": name, "type": variables[name]})
-        _match(self.inputs, [*inputs, *variables], add_input)
-        _match(self.outputs, outputs, lambda name: self.add_impulse(self.outputs, {"name": name}))
-        for name, expected in variables.items():
-            socket = self.inputs.get(name)
-            if getattr(socket, "expected", expected) != expected:
-                socket.expected = expected
+        def match(sockets, impulses, others):
+            _match(sockets, [*impulses, *others],
+                   lambda name: self.add_impulse(sockets, {"name": name}) if name in impulses else
+                   self.add_variable({"name": name, "type": variables[name]}, sockets == self.outputs))
+        match(self.inputs, inputs, [name for name in variables if name not in written])
+        match(self.outputs, outputs, [name for name in variables if name in written])
+        for socket in self.variable_sockets():
+            if socket.expected != variables.get(socket.name, socket.expected):
+                socket.expected = variables[socket.name]
 
     def draw_label(self):
         return self.sequence.name if self.sequence else self.data["title"]
@@ -584,17 +637,28 @@ class RLMM_KismetTree(bpy.types.NodeTree):
         _tidy_soon()
 
 
-def _fits(link):
-    """Whether UDK would allow this link."""
-    start, end = link.from_socket, link.to_socket
-    if 'NodeReroute' in (link.from_node.bl_idname, link.to_node.bl_idname):
-        return True
+def _origins(socket, passed=()):
+    """The outputs that a link from `socket` really comes from, past reroutes."""
+    if socket.node.bl_idname != "NodeReroute":
+        yield socket
+    elif socket.node not in passed:
+        for link in socket.node.inputs[0].links:
+            yield from _origins(link.from_socket, (*passed, socket.node))
+
+
+def _fits(start, end):
+    """Whether UDK would allow a link between these."""
     if start.bl_idname != end.bl_idname:
         return False
-    if start.bl_idname != RLMM_KismetVariable.__name__ or end.expected == ANY:
+    if start.bl_idname != RLMM_KismetVariable.__name__:
         return True
-    given = getattr(link.from_node, "ExpectedType", start.expected)     # some stand for another variable
-    return given == ANY or _is_a(given, end.expected)
+    held = [socket for socket in (start, end)
+            if isinstance(socket.node, _KismetNode) and socket.node.data["kind"] == "Variable"]
+    if len(held) != 1:                                                  # always a variable and a node that uses it
+        return False
+    given = getattr(held[0].node, "ExpectedType", held[0].expected)     # some stand for another variable
+    wanted = (end if held[0] == start else start).expected
+    return ANY in (given, wanted) or _is_a(given, wanted)
 
 
 def tidy():
@@ -607,7 +671,8 @@ def tidy():
                 node.sync()
     for tree in trees:
         for link in list(tree.links):
-            if not _fits(link):
+            if link.to_node.bl_idname != "NodeReroute" and not all(
+                    _fits(start, link.to_socket) for start in _origins(link.from_socket)):
                 tree.links.remove(link)
             elif not link.is_valid:
                 link.is_valid = True                            # Kismet may go in circles, Blender's trees may not
@@ -616,6 +681,23 @@ def tidy():
 def _tidy_soon():
     if not bpy.app.timers.is_registered(tidy):
         bpy.app.timers.register(tidy, first_interval=0.0)
+
+
+@bpy.app.handlers.persistent
+def _upgrade(*_):
+    """In files from 0.4.1 and earlier, all connectors for variables were inputs."""
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname != TREE or tree.library:
+            continue
+        nodes = [node for node in tree.nodes if isinstance(node, _KismetNode)]
+        for node in nodes:
+            if node.data["kind"] == "Variable" and node.udk_class not in _FIXED and ASSIGN not in node.inputs:
+                node.add_variable({"name": ASSIGN, "type": node.udk_class})
+        for node in nodes:
+            written = {link["name"] for link in node.data.get("variables", ()) if node.writes(link)}
+            for socket in node.variable_sockets():
+                if socket.name in written and not socket.is_output and not socket.exposed:
+                    node.turn(socket)
 
 
 @bpy.app.handlers.persistent
@@ -705,6 +787,7 @@ class _Export:
 
     def tree(self, tree):
         made = {}                                               # {node: KismetNode}
+        variables = {}                                          # {socket: KismetVariable}
         for node in tree.nodes:
             x, y = node.location_absolute
             if node.bl_idname == "NodeFrame":
@@ -720,18 +803,15 @@ class _Export:
                     item.title = node.draw_label()
                 if item.is_matinee:
                     self.still.add(node.name)
-                self.connectors(node, item)
+                self.connectors(node, item, variables)
 
-        linked = {}                                             # {input: [output]}, past reroutes
+        linked = {}                                             # {input: [output]}
         for link in tree.links:
             linked.setdefault(link.to_socket, []).append(link.from_socket)
 
         def sources(socket):
             for start in linked.get(socket, ()):
-                if start.node.bl_idname == "NodeReroute":
-                    yield from sources(start.node.inputs[0])
-                elif start.node in made and start.bl_idname == socket.bl_idname:
-                    yield start
+                yield from (origin for origin in _origins(start) if origin.node in made)
         for node, item in made.items():
             if not isinstance(node, _KismetNode):
                 continue
@@ -740,9 +820,12 @@ class _Export:
                 for start in sources(socket):
                     outputs = [s for s in start.node.outputs if s.bl_idname == RLMM_KismetImpulse.__name__]
                     made[start.node].outputs[outputs.index(start)].links.append((item, i))
-            variables = [s for s in node.inputs if s.bl_idname == RLMM_KismetVariable.__name__]
-            for socket, variable in zip(variables, item.variables):
-                variable.links = [made[start.node] for start in sources(socket)]
+            for socket in node.inputs:
+                for start in sources(socket) if socket.bl_idname == RLMM_KismetVariable.__name__ else ():
+                    if socket in variables:
+                        variables[socket].links.append(made[start.node])
+                    else:                                       # the Assign of a variable
+                        variables[start].links.append(item)
             events = [s for s in node.inputs if s.bl_idname == RLMM_KismetEvent.__name__]
             item.events = [(socket.name, [made[start.node] for start in sources(socket)]) for socket in events]
 
@@ -766,21 +849,23 @@ class _Export:
                 connector.inside = inside.get(connector.name)
 
     @staticmethod
-    def connectors(node, item):
+    def connectors(node, item, variables):
         def impulses(sockets):
             return [udk.KismetImpulse(s.name, s.delay, s.disabled, s.hide) for s in sockets
                     if s.bl_idname == RLMM_KismetImpulse.__name__]
         item.inputs, item.outputs = impulses(node.inputs), impulses(node.outputs)
-        given = iter(node.data.get("variables", ()))
-        for socket in node.inputs:
-            if socket.bl_idname != RLMM_KismetVariable.__name__:
-                continue
-            link = {"min": 0} if socket.exposed else next(given, {})
-            item.variables.append(udk.KismetVariable(
+        if node.data["kind"] == "Variable":
+            return
+        given = {link["name"]: (i, link) for i, link in enumerate(node.data.get("variables", ()))}
+        found = [(len(given), {"min": 0}, socket) if socket.exposed else (*given.get(socket.name, (0, {})), socket)
+                 for socket in node.variable_sockets()]
+        for _, link, socket in sorted(found, key=lambda entry: entry[0]):       # in UDK's order
+            variables[socket] = udk.KismetVariable(
                 socket.name, socket.expected, _package(socket.expected), setting=socket.setting,
                 writes=socket.writes, never_read=link.get("never_read", False), modifies=link.get("modifies", False),
                 any_kind=link.get("any", False), hidden=socket.hide, least=link.get("min", 1),
-                most=link.get("max", 255)))
+                most=link.get("max", 255))
+            item.variables.append(variables[socket])
 
 
 def _rounded(value):
@@ -796,6 +881,7 @@ def to_udk(placed):
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
+    _upgrade()
     tidy()
     trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes]
     nested = {node.sequence for tree in trees for node in tree.nodes if isinstance(node, _SequenceNode)}
@@ -867,7 +953,7 @@ class RLMM_OT_kismet_unexpose(_NodeOperator, bpy.types.Operator):
 
 def exposable(node):
     """[(setting, class of its variables)] of the settings that don't have a connector yet."""
-    found = {getattr(socket, "setting", "") for socket in node.inputs}
+    found = {socket.setting for socket in node.variable_sockets()}
     for name, group, kind, *_ in node.data["settings"]:
         if group == "SequenceObject" or name in found or node.data["kind"] == "Variable":
             continue
@@ -970,11 +1056,6 @@ def _draw_context_menu(self, context):
         self.layout.menu(RLMM_MT_kismet_expose.__name__)
 
 
-def _draw_header(self, context):
-    if _shows_kismet(context):
-        self.layout.label(text="", icon_value=icons.kismet())
-
-
 # ------------------------------------------------------------------ registration
 
 _node_classes = _make_nodes()
@@ -989,15 +1070,17 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.NODE_MT_add.append(_draw_add_menu)
     bpy.types.NODE_MT_context_menu.append(_draw_context_menu)
-    bpy.types.NODE_HT_header.prepend(_draw_header)
     bpy.app.handlers.save_pre.append(_keep_trees)
+    bpy.app.handlers.load_post.append(_upgrade)
+    bpy.app.timers.register(_upgrade, first_interval=0.0)       # for a file that's already open
 
 
 def unregister():
+    bpy.app.handlers.load_post.remove(_upgrade)
     bpy.app.handlers.save_pre.remove(_keep_trees)
-    if bpy.app.timers.is_registered(tidy):
-        bpy.app.timers.unregister(tidy)
-    bpy.types.NODE_HT_header.remove(_draw_header)
+    for timer in (tidy, _upgrade):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
     bpy.types.NODE_MT_context_menu.remove(_draw_context_menu)
     bpy.types.NODE_MT_add.remove(_draw_add_menu)
     for cls in reversed(_classes):
