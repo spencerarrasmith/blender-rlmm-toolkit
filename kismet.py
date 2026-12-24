@@ -644,7 +644,7 @@ def _make_nodes():
 # ------------------------------------------------------------------ the tree
 
 class RLMM_KismetTree(bpy.types.NodeTree):
-    """What happens in the map, and when: Kismet, as in UDK"""
+    """Kismet visual programming editor"""
     bl_idname = TREE
     bl_label = "Kismet"
     bl_icon = 'EVENT_K'         # has to be one of Blender's own, and few of those are green
