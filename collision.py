@@ -116,6 +116,18 @@ def partner(obj):
     return None
 
 
+def has_shapes(obj):
+    """Whether there is a UCX_ object for this one, or for another one with the same mesh."""
+    return any(is_collision(other) and (mesh := partner(other)) and (mesh == obj or mesh.data == obj.data)
+               for other in bpy.data.objects)
+
+
+def sphere(positions):
+    """The sphere as wide as something: (center, radius)."""
+    low, high = positions.min(axis=0), positions.max(axis=0)
+    return tuple(map(float, (low + high) / 2)), float((high - low).max() / 2)
+
+
 class Pairs:
     """Which objects have others for their collision."""
 

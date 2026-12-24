@@ -449,11 +449,12 @@ def _camera(obj, matrix, scale, scene):
         math.degrees(2 * math.atan2(width / 2, -corners[0].z)) if obj.data.type == 'PERSP' else 90.0)
 
 
-def _cube_capture(obj, location):
+def _cube_capture(obj, location, scale):
     settings = obj.original.rlmm
     chain = settings.capture_post_process
     return udk.CubeCapture(tuple(location), settings.capture_target, "" if chain == 'NONE' else chain,
-                           settings.capture_frame_rate, settings.capture_near_plane, settings.capture_far_plane)
+                           settings.capture_frame_rate, settings.capture_near_plane * scale,
+                           settings.capture_far_plane * scale)
 
 
 # ------------------------------------------------------------------ volumes, goals and boosts
@@ -641,8 +642,7 @@ def _streamed_levels(levels, scale):
 def _collide(ball, obj, matrix, mesh, pairs):
     """Give the mesh of a ball the collision that its settings ask for. Returns a warning, or None."""
     if ball.collision == 'SPHERE':
-        low, high = mesh.positions.min(axis=0), mesh.positions.max(axis=0)
-        mesh.sphere = tuple(map(float, (low + high) / 2)), float((high - low).max() / 2)
+        mesh.sphere = collision.sphere(mesh.positions)
         return None
     if ball.collision == 'UCX' and obj in pairs.found:
         mesh.hulls = pairs.shapes(obj, matrix)
@@ -800,7 +800,7 @@ def scene_to_map(context, name, options=Options()):
         elif marker == SWAG_LIGHT:
             lights += _swag_light(obj, matrix, scale)
         elif marker == CUBE_CAPTURE:
-            captures.append(_cube_capture(obj, location))
+            captures.append(_cube_capture(obj, location, scale))
         elif obj.type == 'CAMERA':
             if settings.camera_actor:
                 cameras.append(_camera(obj, matrix, scale, context.scene))
@@ -816,16 +816,23 @@ def scene_to_map(context, name, options=Options()):
             traits = _mesh_actor(marker, settings, surface)
             follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
             solid = "heavy" if follow else "convex" if marker else ""
-            owner = None if marker else pairs.owner(obj.original)
+            shape = settings.kactor_collision if follow else 'UCX'
+            owner = None if marker or shape != 'UCX' else pairs.owner(obj.original)
             _, rotation, size = matrix.decompose()
             straight = min(size) > 1e-6 and all(
                 abs(a - b) < 1e-4 * max(size) for made, row in
                 zip(rotation.to_matrix() @ Matrix.Diagonal(size), turn) for a, b in zip(made, row))
             if straight:
                 # Unreal can place this itself, so objects with the same geometry share one mesh
-                key = obj.data.as_pointer(), solid, owner
+                stretch = None
+                if shape == 'SPHERE':                           # Unreal leaves spheres out if they're stretched
+                    if max(size) - min(size) > 1e-4 * max(size):
+                        stretch, size = tuple(size), Vector((1, 1, 1))
+                    size = Vector((size.x,) * 3)
+                key = obj.data.as_pointer(), solid, owner, shape, stretch
                 if key not in shared:
-                    shared[key] = _meshes(obj, Matrix(), scale, obj.data.name, taken)
+                    shared[key] = _meshes(obj, Matrix.Diagonal((*(stretch or (1, 1, 1)), 1)), scale,
+                                          obj.data.name, taken)
                 meshes = shared[key]
                 axes = [_mirror(turn @ Vector(axis)) for axis in ((1, 0, 0), (0, 0, 1))]
                 placing = tuple(location), _rotator(*axes), tuple(size)
@@ -836,14 +843,18 @@ def scene_to_map(context, name, options=Options()):
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
             for i, (mesh, _) in enumerate(meshes):
-                if mesh.hulls or not mesh.solid:                # shared, and done already
+                if mesh.hulls or mesh.sphere or not mesh.solid:     # shared, and done already
                     continue
                 if owner:
                     # If the mesh had to be split, the first part has all of it
                     mesh.hulls = [] if i else pairs.shapes(owner, Matrix() if straight else matrix)
                     mesh.solid = not i
-                if solid and mesh.solid and not mesh.hulls:
-                    mesh.hulls = [collision.hull(mesh.positions)]
+                elif shape == 'SPHERE':
+                    mesh.solid = not i                          # the same goes for this
+                    if mesh.solid:
+                        mesh.sphere = collision.sphere(np.concatenate([part.positions for part, _ in meshes]))
+                if solid and mesh.solid and not mesh.hulls and not mesh.sphere:
+                    mesh.hulls = [collision.automatic(mesh.positions, len(mesh.triangles))]
                 mesh.heavy = solid == "heavy"
             made = [udk.MeshActor(mesh, *placing, materials=looks.of(obj, sections), **traits)
                     for mesh, sections in meshes]

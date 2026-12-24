@@ -6,7 +6,7 @@ from . import icons, physical_materials
 from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
                           FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
-from .collision import MESH_TYPES
+from .collision import MESH_TYPES, PREFIX, has_shapes
 from .export_udk import LIGHT_KINDS
 from .settings import LOOKS
 from .udk_definitions import LIGHTING_CHANNELS
@@ -143,6 +143,11 @@ def _draw_collisions(layout, settings):
 
 def _draw_interp_collisions(layout, settings):
     layout.prop(settings, "generate_kactor")
+    if not settings.generate_kactor:
+        return
+    layout.prop(settings, "kactor_collision")
+    if settings.kactor_collision == 'UCX' and not has_shapes(settings.id_data):
+        layout.label(text=f"No {PREFIX}{settings.id_data.name}, uses Auto", icon='INFO')
 
 
 def _draw_interp_physical_material(layout, settings):

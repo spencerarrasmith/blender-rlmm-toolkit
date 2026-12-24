@@ -33,7 +33,7 @@ def _color(direction, *default):
 
 
 def _force_mode(name, when, default):
-    return EnumProperty(name=name, description=f"What kind of push there is {when}", items=[
+    return EnumProperty(name=name, description=when, items=[
         (f"ForceMode_{mode}", label, "") for mode, label in (
             ("Force", "Force"), ("Impulse", "Impulse"), ("Velocity", "Velocity"), ("SmoothImpulse", "Smooth Impulse"),
             ("SmoothVelocity", "Smooth Velocity"), ("Acceleration", "Acceleration"))], default=default)
@@ -96,6 +96,11 @@ class RLMM_StreamedLevel(bpy.types.PropertyGroup):
         subtype='EULER', unit='ROTATION', size=3, soft_min=-math.tau, soft_max=math.tau, step=100)
 
 
+COLLISIONS = (('SPHERE', "Sphere", "A sphere enclosing the mesh"),
+              ('UCX', "UCX", "The associated UCX file"),
+              ('AUTO', "Auto", "A convex hull reduced to 256 vertices"))
+
+
 def _archetype_object_changed(self, context):
     if self.object:
         archetypes.move_in(self.id_data, self.object)
@@ -112,10 +117,7 @@ class RLMM_Archetype(bpy.types.PropertyGroup):
         name="Based On", description="Base archetype from game files",
         items=archetypes.BASE_BALLS)
     collision: EnumProperty(
-        name="Collision", description="Collision geometry for the ball",
-        items=(('SPHERE', "Sphere", "A sphere enclosing the mesh"),
-               ('UCX', "UCX", "The associated UCX file"),
-               ('AUTO', "Auto", "A convex hull reduced to 256 vertices")))
+        name="Collision", description="Collision geometry for the ball", items=COLLISIONS)
 
 
 def _changed(self, context):
@@ -240,7 +242,7 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     lighting_channels: BoolVectorProperty(
         name="Lighting Channels", description="Light only reaches objects sharing these channels",
         size=len(LIGHTING_CHANNELS), default=[name in LIGHT_CHANNELS for name in LIGHTING_CHANNELS])
-    # SceneCaptureCubeMapActors. Distances are as UDK shows them
+    # SceneCaptureCubeMapActors
     capture_target: EnumProperty(
         name="Texture Target", description="In-game cubemap to target", items=_assets(CUBE_TARGETS))
     capture_post_process: EnumProperty(
@@ -249,10 +251,11 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     capture_frame_rate: FloatProperty(
         name="Frame Rate", description="0 = capture once on level load", min=0.0, default=0.0)
     capture_near_plane: FloatProperty(
-        name="Near Plane", description="Cull all closer geometry", min=0.0, default=10.0)
+        name="Near Plane", description="Cull all closer geometry",
+        subtype='DISTANCE', unit='LENGTH', min=0.0, default=0.1)
     capture_far_plane: FloatProperty(
-        name="Far Plane", description="Cull all further geometry", min=0.0,
-        default=1000000.0)
+        name="Far Plane", description="Cull all further geometry",
+        subtype='DISTANCE', unit='LENGTH', min=0.0, default=10000.0)
     # Cameras
     camera_actor: BoolProperty(
         name="CameraActor", description="Default viewpoint on map load", default=False)
@@ -280,6 +283,8 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         default='StaticMeshActor')
     generate_kactor: BoolProperty(
         name="Generate KActor", description="Generate a KActor which moves with this mesh", default=False)
+    kactor_collision: EnumProperty(
+        name="Collision", description="Collision geometry for the KActor", items=COLLISIONS, default='UCX')
     hidden_game: BoolProperty(
         name="Hidden In Game", description="Don't show this in the game", default=False)
     # Dropshot tiles
