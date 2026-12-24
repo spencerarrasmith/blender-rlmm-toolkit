@@ -20,7 +20,7 @@ from . import icons
 from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR, GameMaterial
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
-VERSION_KEY, VERSION = "rlmm_version", 1        # raise it when the groups change, so that files get the new ones
+VERSION_KEY, VERSION = "rlmm_version", 2        # raise it when the groups change, so that files get the new ones
 OLD_DUMMY_KEY = "rlmm_game_material"    # what the boosts' materials had before there were Dummy Assets
 DUMMY = "Dummy Asset"
 MENU = "Rocket League"                  # the menu's name, and what it has there instead
@@ -33,7 +33,13 @@ class _Builder:
 
     def __init__(self, tree):
         self.tree = tree
-        self.inputs = self.node("NodeGroupInput").outputs
+
+    def input(self, name):
+        """One of the group's inputs. Each use has its own node with only that, or there would be links all over."""
+        node = self.node("NodeGroupInput")
+        for socket in node.outputs:
+            socket.hide = socket.name != name
+        return node.outputs[name]
 
     def node(self, kind, *values, **settings):
         node = self.tree.nodes.new(kind)
@@ -60,78 +66,80 @@ class _Builder:
         self.set(node.inputs["Scale"], factor)
         return node.outputs[0]
 
+    def mix(self, factor, first, second):
+        """`first` where the factor is 0, `second` where it's 1. For vectors and colors."""
+        node = self.node("ShaderNodeMix", data_type='VECTOR')
+        for name, value in (("Factor", factor), ("A", first), ("B", second)):       # it has some for each data type
+            self.set(next(socket for socket in node.inputs if socket.name == name and socket.enabled), value)
+        return next(socket for socket in node.outputs if socket.enabled)
+
     def vertex_color(self):
-        """Color and alpha of the active color attribute. A mesh without one counts as white, as in Unreal.
+        """(color, alpha) of the active color attribute. A mesh without one counts as white, as in Unreal.
 
         Without one, Blender's node is black, and its alpha differs between EEVEE and Cycles. So this looks at the
         mesh's own count: the index is -1 without any. Alpha is 0 for objects that don't have such an index."""
         node = self.node("ShaderNodeVertexColor")
-        channels = self.node("ShaderNodeSeparateColor", node.outputs["Color"]).outputs
         index = self.node("ShaderNodeAttribute", attribute_type='OBJECT',
                           attribute_name="color_attributes.render_color_index").outputs
         painted = self.math('MULTIPLY', self.math('GREATER_THAN', index["Fac"], -0.5), index["Alpha"])
-        missing = self.math('SUBTRACT', 1.0, painted)
-        return [self.math('MULTIPLY_ADD', value, painted, missing) for value in (*channels, node.outputs["Alpha"])]
+        alpha = self.math('MULTIPLY_ADD', node.outputs["Alpha"], painted, self.math('SUBTRACT', 1.0, painted))
+        return self.mix(painted, (1.0,) * 3, node.outputs["Color"]), alpha
 
     def output(self, shader):
         self.tree.links.new(shader.outputs[0], self.node("NodeGroupOutput").inputs[0])
 
 
 def _level_coloration_lit(b):
-    b.output(b.node("ShaderNodeBsdfDiffuse", b.inputs["Color"]))
+    b.output(b.node("ShaderNodeBsdfDiffuse", b.input("Color")))
 
 
 def _level_coloration_unlit(b):
-    b.output(b.node("ShaderNodeEmission", b.inputs["Color"]))
+    b.output(b.node("ShaderNodeEmission", b.input("Color")))
 
 
 def _painted(b, diffuse, normal):
     """What both vertex paint materials do with their blended diffuse color and (unpacked) normal."""
-    get = b.inputs
     shader = b.node("ShaderNodeBsdfPrincipled")
-    bump = b.vector('MULTIPLY_ADD', b.vector('MULTIPLY', normal, get["NormalMultiply"]), (0.5,) * 3, (0.5,) * 3)
+    bump = b.vector('MULTIPLY_ADD', b.vector('MULTIPLY', normal, b.input("NormalMultiply")), (0.5,) * 3, (0.5,) * 3)
     normal_map = b.node("ShaderNodeNormalMap")
     b.set(normal_map.inputs["Color"], bump)
     # The roughness that gives a highlight about as big as this specular power
-    roughness = b.math('POWER', b.math('DIVIDE', 2.0, b.math('ADD', get["SpecPower"], 2.0)), 0.25)
+    roughness = b.math('POWER', b.math('DIVIDE', 2.0, b.math('ADD', b.input("SpecPower"), 2.0)), 0.25)
     for name, value in (
             ("Base Color", diffuse), ("Roughness", roughness), ("Normal", normal_map.outputs[0]),
-            ("Specular Tint", b.scaled(get["Spec"], get["SpecularMultValue"])),
-            ("Emission Color", get["Emissive"]), ("Emission Strength", get["EmissiveMultiply"])):
+            ("Specular Tint", b.scaled(b.input("Spec"), b.input("SpecularMultValue"))),
+            ("Emission Color", b.input("Emissive")), ("Emission Strength", b.input("EmissiveMultiply"))):
         b.set(shader.inputs[name], value)
     b.output(shader)
 
 
-def _unpacked(b, name):
-    return b.vector('MULTIPLY_ADD', b.inputs[name], (2.0,) * 3, (-1.0,) * 3)
+def _unpacked(b, normal):
+    return b.vector('MULTIPLY_ADD', normal, (2.0,) * 3, (-1.0,) * 3)
 
 
 def _vertex_paint_2tex(b):
-    red, green, blue, alpha = b.vertex_color()
-
-    def mix(second, first):
-        return b.vector('ADD', b.scaled(first, alpha), b.scaled(second, b.math('SUBTRACT', 1.0, alpha)))
-
-    tint = b.node("ShaderNodeCombineXYZ", red, green, blue).outputs[0]
-    _painted(b, b.vector('MULTIPLY', mix(b.inputs["Diffuse2"], b.inputs["Diffuse"]), tint),
-             mix(_unpacked(b, "Normal2"), _unpacked(b, "Normal")))
+    color, alpha = b.vertex_color()
+    diffuse = b.mix(alpha, b.input("Diffuse2"), b.input("Diffuse"))
+    normal = b.mix(alpha, b.input("Normal2"), b.input("Normal"))
+    _painted(b, b.vector('MULTIPLY', diffuse, color), _unpacked(b, normal))
 
 
 def _vertex_paint_4tex(b):
-    weights = b.vertex_color()
+    color, alpha = b.vertex_color()
+    weights = [*b.node("ShaderNodeSeparateXYZ", color).outputs, alpha]
 
     def mix(values):
         parts = [b.scaled(value, weight) for value, weight in zip(values, weights)]
         return b.vector('ADD', b.vector('ADD', parts[0], parts[1]), b.vector('ADD', parts[2], parts[3]))
 
-    _painted(b, mix(b.inputs[n] for n in ("Diffuse", "Diffuse2", "Diffuse3", "Diffuse4")),
-             mix(_unpacked(b, n) for n in ("Normal", "Normal2", "Normal3", "Normal4")))
+    _painted(b, mix(b.input(n) for n in ("Diffuse", "Diffuse2", "Diffuse3", "Diffuse4")),
+             mix(_unpacked(b, b.input(n)) for n in ("Normal", "Normal2", "Normal3", "Normal4")))
 
 
 def _dummy_asset(b):
     checker = b.node("ShaderNodeTexChecker", b.node("ShaderNodeTexCoord").outputs["UV"],
-                     (0.5, 0.5, 0.5, 1.0), (0.15, 0.15, 0.15, 1.0), 8.0)
-    b.output(b.node("ShaderNodeBsdfDiffuse", checker.outputs["Color"]))
+                     (0.8, 0.8, 0.8, 1.0), (0.25, 0.25, 0.25, 1.0), 8.0)
+    b.output(b.node("ShaderNodeBsdfDiffuse", b.vector('MULTIPLY', checker.outputs["Color"], b.input("Color"))))
 
 
 _NODES = {
@@ -139,6 +147,53 @@ _NODES = {
     "LevelColorationLitMaterial": _level_coloration_lit, "LevelColorationUnlitMaterial": _level_coloration_unlit,
     DUMMY: _dummy_asset}                # in the order of the dropdown
 
+
+# ------------------------------------------------------------------ laying out their nodes
+
+def _height(node):
+    """About how tall a node is drawn. Blender only knows once it's on screen."""
+    if node.bl_idname == "ShaderNodeBsdfPrincipled":
+        return 400                      # most of its inputs are in closed panels
+    rows = {"ShaderNodeMath": 2, "ShaderNodeVectorMath": 1, "ShaderNodeNormalMap": 2, "ShaderNodeVertexColor": 1,
+            "ShaderNodeAttribute": 2, "ShaderNodeTexCoord": 2, "ShaderNodeMix": 3}.get(node.bl_idname, 0)
+    rows += sum(not socket.hide and socket.enabled for socket in node.outputs)
+    rows += sum(4 if socket.type == 'VECTOR' and not socket.is_linked and not socket.hide_value else 1
+                for socket in node.inputs if not socket.hide and socket.enabled)
+    return 35 + 22 * rows
+
+
+def _arrange(tree):
+    """Put the nodes in columns, so that every link goes from left to right."""
+    targets = {node: [] for node in tree.nodes}         # node: [(node it's linked to, which of its inputs)]
+    for link in tree.links:
+        targets[link.from_node].append((link.to_node, list(link.to_node.inputs).index(link.to_socket)))
+
+    columns = {}                                        # node: the number of columns to its right
+
+    def column_of(node):
+        if node not in columns:
+            columns[node] = max((column_of(target) + 1 for target, _ in targets[node]), default=0)
+        return columns[node]
+
+    x, middles = 0.0, {}
+    for column in range(max(map(column_of, tree.nodes)) + 1):
+        nodes = [node for node in tree.nodes if columns[node] == column]
+        x -= max(node.width for node in nodes) + 60
+        # As close as possible to what they're linked to, in the order of the inputs there
+        wanted = {node: sum(middles[target] - 22 * i for target, i in targets[node]) / max(len(targets[node]), 1)
+                  for node in nodes}
+        nodes.sort(key=lambda node: -wanted[node])
+        tops, y = [], 0.0
+        for node in nodes:
+            tops.append(y)
+            y -= _height(node) + 30
+        shift = sum(wanted[node] - top + _height(node) / 2 for node, top in zip(nodes, tops)) / len(nodes)
+        for node, top in zip(nodes, tops):
+            node.location = x, top + shift
+            middles[node] = top + shift - _height(node) / 2
+
+
+# ------------------------------------------------------------------ the groups themselves
 
 def _parameters(name):
     return PARENT_MATERIALS[name].parameters if name in PARENT_MATERIALS else {}
@@ -156,8 +211,7 @@ def _texture_default(parent, name):
 def _add_nodes(tree):
     tree.nodes.clear()
     _NODES[tree[GROUP_KEY]](_Builder(tree))
-    for column, node in enumerate(tree.nodes):
-        node.location = 200 * (column // 6), -180 * (column % 6)
+    _arrange(tree)
     tree[VERSION_KEY] = VERSION
 
 
@@ -174,7 +228,17 @@ def _update_group(tree):
             if tuple(node.inputs[name].default_value) == old:
                 node.inputs[name].default_value = new
         socket.default_value = new
+    if tree[GROUP_KEY] == DUMMY and "Color" not in tree.interface.items_tree:
+        _add_dummy_color(tree)
+        for node in nodes:
+            node.inputs["Color"].default_value = 1.0, 1.0, 1.0, 1.0
     _add_nodes(tree)
+
+
+def _add_dummy_color(tree):
+    socket = tree.interface.new_socket("Color", in_out='INPUT', socket_type="NodeSocketColor")
+    socket.default_value = 1.0, 1.0, 1.0, 1.0
+    socket.description = "To tell materials apart in Blender. The game doesn't use it"
 
 
 def _add_group(parent):
@@ -192,6 +256,8 @@ def _add_group(parent):
             kind, default = "NodeSocketColor", _texture_default(parent, name)
         socket = tree.interface.new_socket(name, in_out='INPUT', socket_type=kind)
         socket.default_value = default
+    if parent == DUMMY:
+        _add_dummy_color(tree)
     _add_nodes(tree)
     return tree
 
