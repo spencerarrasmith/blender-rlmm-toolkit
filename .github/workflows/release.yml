@@ -1,10 +1,11 @@
 # Push a version tag to publish a release with an installable add-on zip:
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag 0.2.0 && git push origin 0.2.0
+# A leading "v" (v0.2.0) works too.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["[0-9]*", "v[0-9]*"]
 
 permissions:
   contents: write
@@ -20,7 +21,7 @@ jobs:
         run: |
           test -f __init__.py
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml", "rb"))["version"])')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match version $version in blender_manifest.toml"
             exit 1
           fi

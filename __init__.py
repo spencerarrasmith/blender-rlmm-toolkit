@@ -4,9 +4,9 @@
 Each feature lives in its own module with register() and unregister(). To add one, import it
 here and list it in _modules.
 """
-from . import export_udk, sidebar
+from . import add_objects, export_udk, sidebar
 
-_modules = (export_udk, sidebar)
+_modules = (add_objects, export_udk, sidebar)
 
 
 def register():

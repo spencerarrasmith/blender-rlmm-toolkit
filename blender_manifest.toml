@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "rlmm_toolkit"
-version = "0.1.0"
+version = "0.2.0"
 name = "RLMM Toolkit"
 tagline = "Build Rocket League maps and export them as UDK files"
 maintainer = "RLMM Toolkit"
