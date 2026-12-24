@@ -284,6 +284,14 @@ class Ball:
 
 
 @dataclass
+class MeshAsset:
+    """A mesh that's in the package, but not in the level."""
+    name: str
+    mesh: Mesh
+    materials: list                     # (Game)Material or None for each of the mesh's sections
+
+
+@dataclass
 class Map:
     name: str
     pylon: Pylon                        # None, and no spawns, for a level that others stream
@@ -300,3 +308,4 @@ class Map:
     cameras: list = field(default_factory=list)
     captures: list = field(default_factory=list)        # CubeCaptures
     balls: list = field(default_factory=list)
+    assets: list = field(default_factory=list)          # MeshAssets

@@ -826,6 +826,17 @@ def _mesh_actors(p, level, actors, materials, physical_material):
     return refs
 
 
+def _mesh_assets(p, assets, materials):
+    refs = []
+    for asset in assets:
+        refs.append(p.export(p.class_("Engine", "StaticMesh"), 0, asset.name, ASSET))
+        looks = [materials[id(look)] for look in asset.materials]
+        native, bulk_at = _static_mesh(asset.mesh, p.new_guid(), looks=looks)
+        p.fill_object(refs[-1], [p.bool(name, False) for name in (
+            "UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision")], native, [bulk_at])
+    return refs
+
+
 def _balls(p, balls, materials):
     """Archetypes for balls, in the way that UDK keeps those made in its Content Browser."""
     if not balls:
@@ -1155,7 +1166,7 @@ def write_map(m):
 
     materials = _materials(p, [material for placed in m.actors for material in placed.materials]
                            + [boost.material for boost in m.boosts]
-                           + [material for ball in m.balls for material in ball.materials])
+                           + [material for item in (*m.balls, *m.assets) for material in item.materials])
 
     physical_material = _physical_materials(p, m.actors)
     mesh_actors = _mesh_actors(p, level, m.actors, materials, physical_material)
@@ -1164,7 +1175,7 @@ def write_map(m):
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)
 
     cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
-    balls = _balls(p, m.balls, materials)
+    balls, assets = _balls(p, m.balls, materials), _mesh_assets(p, m.assets, materials)
     levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
@@ -1183,7 +1194,7 @@ def write_map(m):
         (m.spawns, spawns), ([m.pylon] if pylon else [], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
         (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
         (m.cameras, cameras), (m.captures, captures),
-        (m.balls, balls))
+        (m.balls, balls), (m.assets, assets))
         for item, ref in zip(items, refs)}
 
     def refer(value):

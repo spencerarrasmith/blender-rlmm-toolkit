@@ -97,13 +97,20 @@ class RLMM_StreamedLevel(bpy.types.PropertyGroup):
         subtype='EULER', unit='ROTATION', size=3, soft_min=-math.tau, soft_max=math.tau, step=100)
 
 
+def _archetype_object_changed(self, context):
+    if self.object:
+        archetypes.move_in(self.id_data, self.object)
+
+
 class RLMM_Archetype(bpy.types.PropertyGroup):
     name: StringProperty(
         name="Name", description="What the archetype is called in the package", default="MyBall")
     object: PointerProperty(
-        name="Object", description="What it looks like. It collides as the convex shape around that. The object itself "
-                                   "isn't placed in the level, and can also be hidden. Its origin is the ball's center",
-        type=bpy.types.Object, poll=lambda self, obj: obj.type == 'MESH' and TYPE_KEY not in obj)
+        name="Object", description="What it looks like. It collides as the convex shape around that. Its origin is the "
+                                   "ball's center. The object is moved to the collection Archetypes, and won't be in "
+                                   "the level",
+        type=bpy.types.Object, poll=lambda self, obj: obj.type == 'MESH' and TYPE_KEY not in obj,
+        update=_archetype_object_changed)
     base_ball: EnumProperty(
         name="Based On", description="The ball of the game that everything else comes from, such as how it bounces",
         items=archetypes.BASE_BALLS)
