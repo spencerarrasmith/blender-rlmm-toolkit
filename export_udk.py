@@ -56,6 +56,7 @@ COMPONENTS = [
     ("lights", "Lights", 'LIGHT', "Lights and SwagLights"),
     ("cameras", "Cameras", 'CAMERA_DATA', "CameraActors and SceneCaptureCubeMapActors"),
     ("kismet", "Kismet", 'NODETREE', "The Kismet trees. What Generate KActor needs is part of Actors"),
+    ("archetypes", "Archetypes", 'SPHERE', "Custom balls, and a variable in the Kismet for those that have none yet"),
     ("levels", "Streamed Levels", 'WORLD', "The list of levels in the sidebar")]
 EVERYTHING = frozenset(name for name, *_ in COMPONENTS)
 
@@ -651,6 +652,36 @@ def _streamed_levels(levels, scale):
 
 # ------------------------------------------------------------------ scene
 
+def _balls(context, archetypes, scale, looks, taken):
+    """({object: udk.Ball}, warnings)"""
+    depsgraph = context.evaluated_depsgraph_get()
+    evaluated = {item.original for item in depsgraph.ids}
+    balls, warnings, names = {}, [], set()
+    for archetype in archetypes:
+        obj = archetype.object
+        if not obj:
+            warnings.append(f"{archetype.name}: this archetype has no object, left out")
+            continue
+        if obj in balls:
+            warnings.append(f"{archetype.name}: shares its object with {balls[obj].name}, left out")
+            continue
+        matrix = obj.matrix_world.to_3x3().to_4x4()             # only its own shape matters, not where it is
+        if abs(matrix.determinant()) < 1e-12:
+            warnings.append(f"{archetype.name}: scaled to nothing, left out")
+            continue
+        if obj.modifiers and obj not in evaluated:
+            warnings.append(f"{archetype.name}: its object is disabled or not in the view layer, so its modifiers "
+                            "aren't used")
+        meshes = _meshes(obj.evaluated_get(depsgraph), matrix, scale, obj.name, taken)
+        if len(meshes) != 1:
+            warnings.append(f"{archetype.name}: {'too many vertices' if meshes else 'no faces'}, left out")
+            continue
+        (mesh, sections), = meshes
+        mesh.hull = _hull(mesh.positions)
+        balls[obj] = udk.Ball(_identifier(archetype.name, names), archetype.base_ball, mesh, looks.of(obj, sections))
+    return balls, warnings
+
+
 def _component(obj, marker):
     """Which of the COMPONENTS an object belongs to. None for what isn't exported."""
     if marker:
@@ -694,14 +725,17 @@ def scene_to_map(context, name, options=Options()):
     kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
     spare = set()                       # the ids of points that are only exported if a goal needs them
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
-    shared, taken = {}, {"theworld", "brush"}
+    shared, taken = {}, {"theworld", "brush", "archetypes"}
     surfaces = {None: None}             # {physical material: udk.Surface}
     looks = _Materials(taken, options)
+
+    archetypes = context.scene.rlmm.archetypes
+    not_in_level = {archetype.object for archetype in archetypes}
 
     depsgraph = context.evaluated_depsgraph_get()
     for instance in depsgraph.object_instances:
         obj, matrix = instance.object, instance.matrix_world.copy()
-        if not instance.show_self:
+        if not instance.show_self or obj.original in not_in_level and not instance.is_instance:
             continue
         marker = obj.original.get(TYPE_KEY)
         component = _component(obj, marker)
@@ -837,6 +871,12 @@ def scene_to_map(context, name, options=Options()):
     spare -= {id(point) for goal in goals for point in (goal.orientation, goal.direction)}
     placed = {obj: item for obj, item in placed.items() if id(item) not in spare}
 
+    balls = {}                          # {object: udk.Ball}
+    if "archetypes" in components:
+        balls, ball_warnings = _balls(context, archetypes, scale, looks, taken)
+        placed.update(balls)
+        warnings += ball_warnings
+
     _finish_tiles(tiles, scale, taken)
     for volume in volumes:
         for i, (name, kind, value) in enumerate(volume.settings):
@@ -853,7 +893,7 @@ def scene_to_map(context, name, options=Options()):
     if playable and not spawns:
         raise ExportError(f"A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn){advice}")
     warnings += looks.finish()
-    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components)
+    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components, balls)
     warnings += kismet_warnings
     if playable and "meshes" in components and not any(
             actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):
@@ -869,7 +909,7 @@ def scene_to_map(context, name, options=Options()):
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
         world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training)
     return udk.Map(name, pylons[0] if pylons else None, spawns, actors, lights, all_points, goals, boosts,
-                   world_settings, volumes, nodes, levels, cameras, captures), warnings
+                   world_settings, volumes, nodes, levels, cameras, captures, list(balls.values())), warnings
 
 
 def last_export(scene):

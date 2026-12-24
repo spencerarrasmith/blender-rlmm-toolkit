@@ -10,6 +10,7 @@ import bpy
 from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, EnumProperty, FloatProperty,
                        FloatVectorProperty, IntProperty, PointerProperty, StringProperty)
 
+from . import archetypes
 from .add_objects import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
 from .physical_materials import is_physical_material
 from .udk_definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
@@ -96,6 +97,18 @@ class RLMM_StreamedLevel(bpy.types.PropertyGroup):
         subtype='EULER', unit='ROTATION', size=3, soft_min=-math.tau, soft_max=math.tau, step=100)
 
 
+class RLMM_Archetype(bpy.types.PropertyGroup):
+    name: StringProperty(
+        name="Name", description="What the archetype is called in the package", default="MyBall")
+    object: PointerProperty(
+        name="Object", description="What it looks like. It collides as the convex shape around that. The object itself "
+                                   "isn't placed in the level, and can also be hidden. Its origin is the ball's center",
+        type=bpy.types.Object, poll=lambda self, obj: obj.type == 'MESH' and TYPE_KEY not in obj)
+    base_ball: EnumProperty(
+        name="Based On", description="The ball of the game that everything else comes from, such as how it bounces",
+        items=archetypes.BASE_BALLS)
+
+
 def _changed(self, context):
     context.preferences.is_dirty = True                         # or Blender may not save it
 
@@ -140,6 +153,8 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
         subtype='DISTANCE', unit='LENGTH', default=-20.0)
     streamed_levels: CollectionProperty(type=RLMM_StreamedLevel)
     streamed_level_index: IntProperty(name="Streamed Level", description="The level whose settings are shown", min=0)
+    archetypes: CollectionProperty(type=RLMM_Archetype)
+    archetype_index: IntProperty(name="Archetype", description="The archetype whose settings are shown", min=0)
     last_export: StringProperty(options={'HIDDEN'})             # JSON: its path and options, for exporting again
 
 
@@ -342,8 +357,8 @@ class RLMM_ImageSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_Preferences, RLMM_StreamedLevel, RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings,
-            RLMM_ImageSettings)
+_classes = (RLMM_Preferences, RLMM_StreamedLevel, RLMM_Archetype, RLMM_SceneSettings, RLMM_ObjectSettings,
+            RLMM_MaterialSettings, RLMM_ImageSettings)
 
 
 def register():

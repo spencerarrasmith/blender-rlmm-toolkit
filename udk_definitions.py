@@ -13,6 +13,7 @@ STREAMED = 0x0007000000000000
 EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
 EDITOR_INNER = 0x0004000100000000
 ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
+ARCHETYPE = ASSET | 0x400               # other objects can be made from it
 MATERIAL = 0x0007000500000000
 
 MAX_VERTICES = 65535                    # index buffers are 16-bit
@@ -20,6 +21,7 @@ MAX_UV_CHANNELS = 4
 MAX_LEAF_TRIANGLES = 5
 MAX_TEXTURE_SIZE = 4096
 PHYSX_DATA_VERSION = 34079889
+BALL_FOLDER = "archetypes.Ball"         # where the package has custom balls
 
 # A light only reaches objects that share a channel with it
 LIGHT_CHANNELS = Light.channels         # the ones a light normally has

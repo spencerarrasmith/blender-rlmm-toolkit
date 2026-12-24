@@ -2,7 +2,9 @@
 """The "RLMM Toolkit" tab in the 3D viewport's sidebar (press N)."""
 import bpy
 
+from .archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
 from .export_udk import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
+from .udk_definitions import BALL_FOLDER
 
 
 class _SidebarPanel:
@@ -82,6 +84,34 @@ class RLMM_PT_streamed_levels(_SidebarPanel, bpy.types.Panel):
             layout.prop(levels[index], "rotation")
 
 
+class RLMM_UL_archetypes(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property):
+        layout.label(text=item.name or "No name yet", icon='SPHERE')
+
+
+class RLMM_PT_archetypes(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Archetypes"
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.rlmm
+        archetypes, index = settings.archetypes, settings.archetype_index
+        layout.operator(RLMM_OT_add_custom_ball.bl_idname, icon='SPHERE')
+        if not archetypes:
+            return
+        row = layout.row()
+        row.template_list(RLMM_UL_archetypes.__name__, "", settings, "archetypes", settings, "archetype_index",
+                          rows=2)
+        row.operator(RLMM_OT_archetype_remove.bl_idname, text="", icon='REMOVE')
+        if index < len(archetypes):
+            archetype = archetypes[index]
+            layout.use_property_split = True
+            layout.use_property_decorate = False
+            layout.prop(archetype, "name")
+            layout.prop(archetype, "object")
+            layout.prop(archetype, "base_ball")
+            layout.label(text=f"{BALL_FOLDER}.{archetype.name}", icon='PACKAGE')       # for Kismet
+
+
 class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
     bl_label = "Export"
 
@@ -97,7 +127,7 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
-            RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_export)
+            RLMM_UL_archetypes, RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_export)
 
 
 def register():

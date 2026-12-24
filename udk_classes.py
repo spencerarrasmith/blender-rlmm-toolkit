@@ -274,6 +274,15 @@ class KismetNode:
 
 
 @dataclass
+class Ball:
+    """An archetype for a ball. It's in the package, but not in the level."""
+    name: str
+    base: str                           # the game's ball that it's based on, as Package.Group.Name
+    mesh: Mesh                          # with a hull
+    materials: list                     # (Game)Material or None for each of the mesh's sections
+
+
+@dataclass
 class Map:
     name: str
     pylon: Pylon                        # None, and no spawns, for a level that others stream
@@ -289,3 +298,4 @@ class Map:
     levels: list = field(default_factory=list)          # StreamedLevels
     cameras: list = field(default_factory=list)
     captures: list = field(default_factory=list)        # CubeCaptures
+    balls: list = field(default_factory=list)

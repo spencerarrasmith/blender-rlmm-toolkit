@@ -745,6 +745,7 @@ class _Export:
 
     def __init__(self, placed):
         self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
+        self.used = set()                                       # the objects that it refers to
 
     def plain(self, owner, name, kind, path):
         """A setting's value, in the same form as the defaults in kismet_nodes.json. Objects are Blender's."""
@@ -777,6 +778,7 @@ class _Export:
         if isinstance(value, bpy.types.ID):
             if value not in self.placed:
                 self.missing.add(value.name)
+            self.used.add(value)
             return self.placed.get(value)
         if not value:
             return None
@@ -928,9 +930,10 @@ def _follow(pairs, y):
     return nodes
 
 
-def to_udk(placed, followers=(), own=True):
+def to_udk(placed, followers=(), own=True, archetypes=()):
     """All of the file's Kismet as (udk_classes.KismetNodes, warnings). `placed`: {object: what it is in the map}.
-    followers: (what moves, where to) of things that should keep up with others. own: whether to include the trees
+    followers: (what moves, where to) of things that should keep up with others. own: whether to include the trees.
+    archetypes: objects that stand for one. At least one variable has to refer to each.
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
@@ -950,6 +953,10 @@ def to_udk(placed, followers=(), own=True):
             nodes.append(item)
     if followers:
         nodes += _follow(followers, max((node.location[1] for node in nodes), default=-600) + 600)
+    y = max((node.location[1] for node in nodes), default=-300) + 300
+    for i, obj in enumerate(obj for obj in archetypes if obj not in export.used):
+        nodes.append(_new_node("SeqVar_Object", (150 * i, y), ("ObjComment", "string", placed[obj].name),
+                               ("ObjValue", {"object": "Object"}, placed[obj])))
     warnings = []
     if export.missing:
         warnings.append("Kismet refers to objects that aren't in the map: " + ", ".join(sorted(export.missing)))

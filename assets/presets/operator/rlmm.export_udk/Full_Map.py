@@ -15,4 +15,5 @@ op.export_logic = True
 op.export_lights = True
 op.export_cameras = True
 op.export_kismet = True
+op.export_archetypes = True
 op.export_levels = True

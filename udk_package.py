@@ -15,8 +15,8 @@ import struct
 import numpy as np
 
 from .udk_classes import GameMaterial, Material, Reference, Surface, Texture
-from .udk_definitions import (ACTOR, ASSET, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS, BOX_SIDES,
-                              BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, INNER, LIGHTING_CHANNELS, MATERIAL,
+from .udk_definitions import (ACTOR, ARCHETYPE, ASSET, BALL_FOLDER, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS,
+                              BOX_SIDES, BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, INNER, LIGHTING_CHANNELS, MATERIAL,
                               MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS, PARENT_MATERIALS, PHYSX_DATA_VERSION,
                               RAW_TRIANGLE, SCALAR, STREAMED, TEXTURE, VECTOR, VOLUME_FLAGS)
 
@@ -307,8 +307,9 @@ def _streaming_factor(positions, uv, triangles):
     return float(ratios[int(len(ratios) * 0.75)])
 
 
-def _static_mesh(mesh, guid, body=0):
-    """Native data of a StaticMesh, and where in it the bulk data header is."""
+def _static_mesh(mesh, guid, body=0, looks=()):
+    """Native data of a StaticMesh, and where in it the bulk data header is. `looks`: references of the materials, if
+    the mesh itself should have them."""
     positions, triangles = mesh.positions.astype("<f4"), mesh.triangles
     count, uvs = len(positions), mesh.uvs[:MAX_UV_CHANNELS]
     low, high = positions.min(axis=0), positions.max(axis=0)
@@ -338,8 +339,8 @@ def _static_mesh(mesh, guid, body=0):
     first = 0
     for index, size in enumerate(mesh.sections):
         used = triangles[first:first + size]
-        # material (left to the components), collision x2, shadows, first index, triangles, vertex range, index
-        out.append(pack("<9i", 0, 1, 1, 1, first * 3, size, used.min(), used.max(), index))
+        # material (normally left to the components), collision x2, shadows, first index, triangles, vertex range, index
+        out.append(pack("<9i", looks[index] if looks else 0, 1, 1, 1, first * 3, size, used.min(), used.max(), index))
         out.append(pack("<3iB", 1, first * 3, size, 0))                 # one fragment: all of it
         first += size
 
@@ -782,6 +783,48 @@ def _mesh_actors(p, level, actors, materials, physical_material):
     return refs
 
 
+def _balls(p, balls, materials):
+    """Archetypes for balls, in the way that UDK keeps those made in its Content Browser."""
+    if not balls:
+        return []
+    folder = 0
+    for part in BALL_FOLDER.split("."):
+        folder = p.export(p.class_("Core", "Package"), folder, part, ASSET)
+        p.fill_object(folder)
+    refs = []
+    for ball in balls:
+        mesh = p.export(p.class_("Engine", "StaticMesh"), 0, ball.mesh.name, ASSET)
+        body = _body_setup(p, ball.mesh, mesh)
+        # The sample map's ball has no materials. So that they count either way, the mesh and its component get them
+        looks = [materials[id(look)] for look in ball.materials]
+        native, bulk_at = _static_mesh(ball.mesh, p.new_guid(), body, looks)
+        p.fill_object(mesh, [p.object("BodySetup", body)], native, [bulk_at])
+
+        package, _, base = ball.base.rpartition(".")
+        base = "tagame", "Ball_TA", base
+        ref = p.export(p.class_("tagame", "Ball_TA"), folder, ball.name, ARCHETYPE, p.asset(package, base))
+        parts = [p.export(p.class_(*cls), ref, name, ARCHETYPE, archetype) for cls, name, archetype in (
+            (("Engine", "StaticMeshComponent"), "DefaultMesh", 0),
+            (("tagame", "BallCamTarget_TA"), "DefaultBallCamTarget", 0),
+            (("tagame", "ReplayComponent_TA"), "ReplayComponent0", 0),
+            (("tagame", "DamageComponent_X"), "LegacyTakeDamageComponent0", 0),
+            (("Engine", "CylinderComponent"), "CollisionCylinder",
+             p.asset(package, base, ("Engine", "CylinderComponent", "CollisionCylinder"))))]
+        shape, camera, replay, damage, cylinder = parts
+        p.fill_component(shape, [
+            p.object("StaticMesh", mesh), *([p.objects("Materials", looks)] if any(looks) else []),
+            p.object("ReplacementPrimitive", 0)], pack("<i", 0))
+        for part in (camera, replay, damage):
+            p.fill_component(part)
+        p.fill_component(cylinder, [p.object("ReplacementPrimitive", 0)])
+        p.fill_object(ref, [
+            p.object("StaticMesh", shape), p.object("BallCamTarget", camera), p.object("Replay", replay),
+            p.object("LegacyTakeDamageComponent", damage), p.object("CylinderComponent", cylinder),
+            p.name_("Tag", "Ball_TA"), p.object("CollisionComponent", shape)])
+        refs.append(ref)
+    return refs
+
+
 def _texture(p, texture):
     props = [p.int("SizeX", texture.width), p.int("SizeY", texture.height),
              p.int("OriginalSizeX", texture.width), p.int("OriginalSizeY", texture.height),
@@ -1068,7 +1111,8 @@ def write_map(m):
         lights.append(actor)
 
     materials = _materials(p, [material for placed in m.actors for material in placed.materials]
-                           + [boost.material for boost in m.boosts])
+                           + [boost.material for boost in m.boosts]
+                           + [material for ball in m.balls for material in ball.materials])
 
     physical_material = _physical_materials(p, m.actors)
     mesh_actors = _mesh_actors(p, level, m.actors, materials, physical_material)
@@ -1077,6 +1121,7 @@ def write_map(m):
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)
 
     cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
+    balls = _balls(p, m.balls, materials)
     levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
@@ -1094,7 +1139,8 @@ def write_map(m):
     placed = {id(item): ref for items, refs in (
         (m.spawns, spawns), ([m.pylon] if pylon else [], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
         (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
-        (m.cameras, cameras), (m.captures, captures))
+        (m.cameras, cameras), (m.captures, captures),
+        (m.balls, balls))
         for item, ref in zip(items, refs)}
 
     def refer(value):
