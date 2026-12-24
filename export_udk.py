@@ -4,8 +4,10 @@
 Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated throughout. That
 also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
 """
+import hashlib
 import math
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import bpy
@@ -14,7 +16,7 @@ from bpy.props import StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import materials, udk_writer as udk
+from . import materials, textures, udk_writer as udk
 from .add_objects import (BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
 
@@ -91,7 +93,15 @@ def _meshes(obj, transform, scale, name, taken):
         corner_vertex = read(mesh.loops, "vertex_index", 1, np.int32)[:, 0]
         slot_materials = [material and material.original for material in mesh.materials] or [None]
         slots = np.clip(read(mesh.loop_triangles, "material_index", 1, np.int32)[:, 0], 0, len(slot_materials) - 1)
-        uvs = [read(layer.uv, "vector", 2) for layer in list(mesh.uv_layers)[:udk.MAX_UV_CHANNELS]]
+        # Textures go by the first one, which in Blender is the one marked for rendering
+        layers = sorted(mesh.uv_layers, key=lambda layer: not layer.active_render)
+        uvs = [read(layer.uv, "vector", 2) for layer in layers[:udk.MAX_UV_CHANNELS]]
+        colors = np.zeros((len(corner_vertex), 0), np.uint8)
+        if 0 <= mesh.color_attributes.render_color_index < len(mesh.color_attributes):
+            attribute = mesh.color_attributes[mesh.color_attributes.render_color_index]
+            colors = textures.to_bytes(read(attribute.data, "color", 4))[:, [2, 1, 0, 3]]
+            if attribute.domain == 'POINT':
+                colors = colors[corner_vertex]
     finally:
         obj.to_mesh_clear()
 
@@ -113,9 +123,9 @@ def _meshes(obj, transform, scale, name, taken):
     order = np.argsort(slots, kind="stable")                    # Unreal wants the triangles grouped by material
     corners, slots = corners[order], slots[order]
 
-    # One vertex for each distinct mix of material, position, normal and UVs
-    keys = np.concatenate([corner_vertex[:, None], np.round(normals * 127), *(np.round(uv * 4096) for uv in uvs)],
-                          axis=1).astype(np.int64)
+    # One vertex for each distinct mix of material, position, normal, UVs and color
+    keys = np.concatenate([corner_vertex[:, None], np.round(normals * 127), *(np.round(uv * 4096) for uv in uvs),
+                           colors], axis=1).astype(np.int64)
     batches = [slice(None)]
     joined = np.column_stack([np.repeat(slots, 3), keys[corners.ravel()]])
     if len(np.unique(joined, axis=0)) > udk.MAX_VERTICES:
@@ -130,7 +140,8 @@ def _meshes(obj, transform, scale, name, taken):
         tangents, signs = _tangents(own[0], own[1], own[2][0], triangles)
         numbers, sizes = np.unique(slots[batch], return_counts=True)
         result.append((udk.Mesh(_identifier(name, taken), own[0], own[1], tangents, signs, own[2], triangles,
-                                sizes.tolist()), [(int(i), slot_materials[i]) for i in numbers]))
+                                sizes.tolist(), colors[chosen] if colors.shape[1] else None),
+                       [(int(i), slot_materials[i]) for i in numbers]))
     return result
 
 
@@ -161,12 +172,26 @@ def _tangents(positions, normals, uv, triangles):
 
 # ------------------------------------------------------------------ materials
 
+def _picture(image):
+    """An image as rows of 8-bit colors from the top, and if they are sRGB. None if it can't be read."""
+    width, height = image.size
+    if not width or not height or image.source not in {'FILE', 'GENERATED'}:
+        return None
+    pixels = np.empty(width * height * image.channels, np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(height, width, image.channels)[::-1]
+    pixels = pixels[:, :, :3] if image.channels >= 3 else pixels[:, :, [0, 0, 0]]
+    srgb = not image.colorspace_settings.is_data
+    return textures.to_bytes(pixels, srgb and image.is_float), srgb         # floats are in linear light
+
+
 class _Materials:
     """Converts Blender materials, each once, and remembers what couldn't be exported."""
+    encoded = {}                        # the textures of the last export, by what they were made from
 
     def __init__(self, taken):
         self.taken, self.converted, self.plain, self.unusable = taken, {}, set(), set()
-        self.painted = False
+        self.textures, self.used, self.unreadable, self.resized = {}, {}, set(), set()
 
     def of(self, obj, sections):
         """For each (slot, the mesh's material there): the udk.Material the object shows, or None."""
@@ -185,19 +210,59 @@ class _Materials:
             else:
                 values, unusable = materials.read_parameters(node)
                 parent = node.node_tree[materials.GROUP_KEY]
-                self.unusable.update(f"{material.name}: {name}" for name in unusable
-                                     if udk.PARENT_MATERIALS[parent].parameters[name].kind != udk.TEXTURE)
-                self.painted |= parent.startswith("VertexPaint")
+                self.unusable.update(f"{material.name}: {name}" for name in unusable)
+                for name, parameter in udk.PARENT_MATERIALS[parent].parameters.items():
+                    if parameter.kind == udk.TEXTURE and name in values:
+                        values[name] = self.texture(values[name], normal=name.startswith("Normal"))
                 self.converted[material] = udk.Material(_identifier(material.name, self.taken), parent, values)
         return self.converted[material]
 
-    def warnings(self):
+    def texture(self, source, normal):
+        """`source`: an image or a color."""
+        if (source, normal) not in self.textures:
+            self.textures[source, normal] = (self.plain_texture if isinstance(source, tuple) else self.from_image)(
+                source, normal)
+        return self.textures[source, normal]
+
+    def plain_texture(self, color, normal):
+        color = textures.to_bytes(np.array(color), srgb=not normal)
+        if normal:
+            color[1] = 255 - color[1]
+        name = "Plain_" + "Normal_" * normal + "".join(f"{value:02X}" for value in color)
+        return textures.plain_texture(_identifier(name, self.taken), color, not normal, normal)
+
+    def from_image(self, image, normal):
+        read = _picture(image)
+        if read is None:
+            self.unreadable.add(image.name)
+            return self.texture((0.5, 0.5, 1.0) if normal else (0.5, 0.5, 0.5), normal)
+        picture, srgb = read
+        if normal:                                              # Unreal's point down where Blender's point up
+            picture, srgb = picture.copy(), False
+            picture[:, :, 1] = 255 - picture[:, :, 1]
+        mipmaps = not image.rlmm.no_mipmaps
+        key = hashlib.md5(np.ascontiguousarray(picture)).digest(), picture.shape, srgb, normal, mipmaps
+        result = self.encoded.get(key) or textures.texture("", picture, srgb, normal, mipmaps)
+        result = replace(result, name=_identifier(image.name.rpartition(".")[0] or image.name, self.taken))
+        self.used[key] = result
+        if (result.width, result.height) != tuple(image.size):
+            self.resized.add(f"{image.name} ({image.size[0]} x {image.size[1]} to {result.width} x {result.height})")
+        return result
+
+    def finish(self):
+        """Keep the textures for the next export. Returns the warnings."""
+        _Materials.encoded = self.used
+        return list(self._warnings())
+
+    def _warnings(self):
         if self.plain:
             yield "No Rocket League surface, so exported without a material: " + ", ".join(sorted(self.plain))
         if self.unusable:
             yield "Linked to nodes that can't be exported, used the value: " + ", ".join(sorted(self.unusable))
-        if self.painted:
-            yield "Textures and vertex colors aren't exported yet, VertexPaint materials show the engine's own textures"
+        if self.unreadable:
+            yield "Images that can't be read, exported as a plain color: " + ", ".join(sorted(self.unreadable))
+        if self.resized:
+            yield "Images resized to a power of two: " + ", ".join(sorted(self.resized))
 
 
 # ------------------------------------------------------------------ lights
@@ -389,7 +454,7 @@ def scene_to_map(context, name):
         raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
     if not spawns:
         raise ExportError("A map needs a Player Spawn (Add > Rocket League > Player Spawn)")
-    warnings += looks.warnings()
+    warnings += looks.finish()
     if not actors:
         warnings.append("There are no meshes to drive on")
     if not lights:

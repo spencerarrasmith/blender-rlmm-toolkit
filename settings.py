@@ -117,7 +117,14 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_SceneSettings, RLMM_ObjectSettings)
+class RLMM_ImageSettings(bpy.types.PropertyGroup):
+    no_mipmaps: BoolProperty(
+        name="NoMipmaps", description="Export only the full size of this image, without the smaller versions that are "
+                                      "used further away. It stays sharp, but flickers in the distance",
+        default=False)
+
+
+_classes = (RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_ImageSettings)
 
 
 def register():
@@ -125,9 +132,11 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.rlmm = PointerProperty(type=RLMM_SceneSettings)
     bpy.types.Object.rlmm = PointerProperty(type=RLMM_ObjectSettings)
+    bpy.types.Image.rlmm = PointerProperty(type=RLMM_ImageSettings)
 
 
 def unregister():
+    del bpy.types.Image.rlmm
     del bpy.types.Object.rlmm
     del bpy.types.Scene.rlmm
     for cls in reversed(_classes):

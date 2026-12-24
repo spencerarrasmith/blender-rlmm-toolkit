@@ -12,6 +12,7 @@ start with a dot, which keeps them out of the dropdown.
 """
 import bpy
 
+from . import icons
 from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
@@ -222,22 +223,39 @@ def surface_group(material):
     return None
 
 
+def _source(socket):
+    """The output that is plugged into an input, or None."""
+    while socket.is_linked:
+        source = socket.links[0].from_socket
+        if source.node.bl_idname != "NodeReroute":
+            return source
+        socket = source.node.inputs[0]
+    return None
+
+
 def read_parameters(node):
-    """The scalars and vectors of such a node as {name: value}, and the inputs with links that can't be used."""
+    """The parameters of such a node as {name: value}, and the inputs with links that can't be used.
+
+    A texture's value is an image, or a color as (r, g, b) in linear light."""
     values, unusable = {}, []
     for name, parameter in PARENT_MATERIALS[node.node_tree[GROUP_KEY]].parameters.items():
         socket = node.inputs.get(name)
         if socket is None:
             continue
-        if socket.is_linked:
-            source = socket.links[0].from_node
-            if parameter.kind != TEXTURE and source.bl_idname in {"ShaderNodeRGB", "ShaderNodeValue"}:
-                socket = source.outputs[0]
+        if source := _source(socket):
+            kind = source.node.bl_idname
+            image = source.node.image if kind == "ShaderNodeTexImage" and source.name == "Color" else None
+            if parameter.kind == TEXTURE and image:
+                values[name] = image
+                continue
+            if kind in {"ShaderNodeRGB", "ShaderNodeValue"}:
+                socket = source
             else:
                 unusable.append(name)
-        if parameter.kind == TEXTURE:
-            continue
         value = socket.default_value
+        if parameter.kind == TEXTURE:
+            values[name] = tuple(value[:3]) if hasattr(value, "__len__") else (value,) * 3
+            continue
         if parameter.kind == SCALAR:
             values[name] = float(value if isinstance(value, float) else sum(value[:3]) / 3)
         else:
@@ -246,7 +264,41 @@ def read_parameters(node):
     return values, unusable
 
 
+class RLMM_PT_material(bpy.types.Panel):
+    """The images of a material, with what can be set for each. That is kept with the image, because it also
+    becomes one texture, however many materials use it."""
+    bl_label = "Rocket League"
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = "material"
+    bl_order = 10000                    # at the bottom, as for objects
+
+    @staticmethod
+    def images(context):
+        """{image: names of the inputs it's plugged into}"""
+        node = context.material and surface_group(context.material)
+        found = {}
+        for name, value in read_parameters(node)[0].items() if node else ():
+            if isinstance(value, bpy.types.Image):
+                found.setdefault(value, []).append(name)
+        return found
+
+    @classmethod
+    def poll(cls, context):
+        return bool(cls.images(context))
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon_value=icons.logo())
+
+    def draw(self, context):
+        for image, names in self.images(context).items():
+            row = self.layout.row()
+            row.label(text=f"{', '.join(names)}: {image.name}", icon='IMAGE_DATA')
+            row.prop(image.rlmm, "no_mipmaps")
+
+
 def register():
+    bpy.utils.register_class(RLMM_PT_material)
     bpy.app.handlers.load_post.append(ensure_menu)
     bpy.app.handlers.depsgraph_update_post.append(_watch_menu)
     bpy.app.timers.register(ensure_menu, first_interval=0.0)        # for the open file, which is locked until later
@@ -258,3 +310,4 @@ def unregister():
             bpy.app.timers.unregister(timer)
     bpy.app.handlers.depsgraph_update_post.remove(_watch_menu)
     bpy.app.handlers.load_post.remove(ensure_menu)
+    bpy.utils.unregister_class(RLMM_PT_material)

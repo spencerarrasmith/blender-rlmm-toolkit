@@ -28,6 +28,7 @@ MATERIAL = 0x0007000500000000
 MAX_VERTICES = 65535                    # index buffers are 16-bit
 MAX_UV_CHANNELS = 4
 MAX_LEAF_TRIANGLES = 5
+MAX_TEXTURE_SIZE = 4096
 PHYSX_DATA_VERSION = 34079889
 STICKY_WALLS = "StickyWalls"
 
@@ -98,6 +99,19 @@ class Mesh:
     uvs: list                           # one (vertices, 2) array per channel, at least one
     triangles: np.ndarray               # (triangles, 3)
     sections: list                      # how many triangles have each material, in order
+    colors: np.ndarray = None           # (vertices, 4) of uint8 as blue, green, red, alpha, or none
+
+
+@dataclass
+class Texture:
+    name: str
+    width: int
+    height: int
+    format: str                         # a value of EPixelFormat
+    mips: list                          # (width, height, data), largest first
+    srgb: bool = True
+    normal: bool = False                # a normal map
+    mipmaps: bool = True                # False is UDK's TMGS_NoMipmaps
 
 
 @dataclass
@@ -105,7 +119,7 @@ class Material:
     """An instance of one of the PARENT_MATERIALS."""
     name: str
     parent: str
-    values: dict                        # floats and (r, g, b, a) by parameter name
+    values: dict                        # floats, (r, g, b, a) and Textures by parameter name
 
 
 @dataclass
@@ -274,8 +288,8 @@ class _Package:
 
     # -- properties
 
-    def _tag(self, name, kind, value, extra=b""):
-        return self.name(name) + self.name(kind) + pack("<2i", len(value), 0) + extra + value
+    def _tag(self, name, kind, value, extra=b"", index=0):
+        return self.name(name) + self.name(kind) + pack("<2i", len(value), index) + extra + value
 
     def bool(self, name, value):
         return self._tag(name, "BoolProperty", b"", pack("<B", bool(value)))    # the value is in the tag
@@ -289,8 +303,8 @@ class _Package:
     def int(self, name, value):
         return self._tag(name, "IntProperty", pack("<i", value))
 
-    def float(self, name, value):
-        return self._tag(name, "FloatProperty", pack("<f", value))
+    def float(self, name, value, index=0):
+        return self._tag(name, "FloatProperty", pack("<f", value), index=index)
 
     def object(self, name, ref):
         return self._tag(name, "ObjectProperty", pack("<i", ref))
@@ -466,7 +480,8 @@ def _static_mesh(mesh, guid):
     raw["positions"] = positions[triangles]
     for channel, uv in enumerate(uvs):
         raw["uvs"][:, :, channel] = uv[triangles]
-    raw["colors"], raw["num_uvs"], raw["explicit_normals"] = 255, len(uvs), 1
+    raw["colors"] = 255 if mesh.colors is None else mesh.colors[triangles].reshape(-1, 12)
+    raw["num_uvs"], raw["explicit_normals"] = len(uvs), 1
     raw["tangent_z"], raw["material"] = mesh.normals[triangles], materials
     raw = raw.tobytes()
 
@@ -493,9 +508,11 @@ def _static_mesh(mesh, guid):
     for channel, uv in enumerate(uvs):
         halves = np.ascontiguousarray(uv.astype("<f2"))
         vertices[:, 8 + 4 * channel:12 + 4 * channel] = halves.view(np.uint8).reshape(count, 4)
+    colors = pack("<2i", 0, 0) if mesh.colors is None else (
+        pack("<2i", 4, count) + _bulk_array(4, mesh.colors.astype(np.uint8).tobytes()))
     out += [pack("<2i", 12, count), _bulk_array(12, positions.tobytes()),
             pack("<4i", len(uvs), stride, count, 0), _bulk_array(stride, vertices.tobytes()),
-            pack("<3i", 0, 0, count)]                                   # no vertex colours
+            colors, pack("<i", count)]
 
     edges = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
     edges = np.unique(np.sort(edges, axis=1), axis=0)
@@ -668,16 +685,61 @@ def _boosts(p, level, boosts):
     return actors
 
 
+def _texture(p, texture):
+    props = [p.int("SizeX", texture.width), p.int("SizeY", texture.height),
+             p.int("OriginalSizeX", texture.width), p.int("OriginalSizeY", texture.height),
+             p.enum("Format", "EPixelFormat", texture.format), p.int("MipTailBaseIdx", len(texture.mips) - 1),
+             p.bool("SRGB", texture.srgb),
+             # Always in full size. For anything else the level would need to say where each texture is used.
+             p.bool("NeverStream", True)]
+    if texture.normal:
+        props += [p.float("UnpackMin", -1.0, i) for i in range(3)]
+        props += [p.enum("CompressionSettings", "TextureCompressionSettings", "TC_Normalmap"),
+                  p.enum("LODGroup", "TextureGroup", "TEXTUREGROUP_WorldNormalMap")]
+    if not texture.mipmaps:
+        props.append(p.enum("MipGenSettings", "TextureMipGenSettings", "TMGS_NoMipmaps"))
+    props.append(p.guid("LightingGuid"))
+
+    native, size, bulk = [], 0, []
+
+    def add(data):
+        nonlocal size
+        native.append(data)
+        size += len(data)
+
+    def add_bulk(data):
+        bulk.append(size)
+        add(pack("<I3i", 0, len(data), len(data), 0))
+        add(data)
+
+    add_bulk(b"")                                                       # the source picture: left out
+    add(pack("<i", len(texture.mips)))
+    for width, height, data in texture.mips:
+        add_bulk(data)
+        add(pack("<2i", width, height))
+    add(p.new_guid() + pack("<3i", 0, 0, 0))                            # cache id, no mips for mobile devices
+    add_bulk(b"")
+    add(pack("<i", 0))
+    ref = p.export(p.class_("Engine", "Texture2D"), 0, texture.name, ASSET)
+    p.fill_object(ref, props, b"".join(native), bulk)
+    return ref
+
+
 def _materials(p, materials):
-    """Material instances, each stored once. Returns their references by id."""
-    refs = {id(None): 0}
+    """Material instances and their textures, each stored once. Returns the instances' references by id."""
+    refs, textures = {id(None): 0}, {}
+    for material in materials:
+        for value in material.values.values() if material else ():
+            if isinstance(value, Texture) and id(value) not in textures:
+                textures[id(value)] = _texture(p, value)
     for material in materials:
         if id(material) in refs:
             continue
         parent = PARENT_MATERIALS[material.parent]
         ref = refs[id(material)] = p.export(p.class_("Engine", "MaterialInstanceConstant"), 0, material.name, MATERIAL)
         props = []
-        for kind, write in ((SCALAR, p.float), (VECTOR, lambda n, v: p.struct(n, "LinearColor", pack("<4f", *v)))):
+        for kind, write in ((SCALAR, p.float), (TEXTURE, lambda n, v: p.object(n, textures[id(v)])),
+                            (VECTOR, lambda n, v: p.struct(n, "LinearColor", pack("<4f", *v)))):
             entries = [p.name_("ParameterName", name) + write("ParameterValue", material.values[name])
                        + p.known_guid("ExpressionGUID", parameter.guid) + p.name("None")
                        for name, parameter in parent.parameters.items()
