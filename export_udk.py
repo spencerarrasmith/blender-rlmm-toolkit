@@ -285,6 +285,16 @@ def _color(linear):
     return tuple(round(255 * c ** (1 / 2.2)) for c in linear)
 
 
+def _shadows_and_channels(settings):
+    """What udk.Light calls the settings that every light has, except for whether it casts shadows."""
+    return {
+        "static_shadows": settings.cast_static_shadows, "dynamic_shadows": settings.cast_dynamic_shadows,
+        "shadow_quality": settings.shadow_filter_quality,
+        # Half a step more, because UDK rounds down when it shows a color
+        "shadow_color": tuple(min((value * 255 + 0.5) / 255, 1.0) ** 2.2 for value in settings.mod_shadow_color),
+        "channels": tuple(name for name, on in zip(udk.LIGHTING_CHANNELS, settings.lighting_channels) if on)}
+
+
 def _swag_light(obj, matrix, scale):
     settings, turn = obj.original.rlmm, matrix.to_3x3().normalized()
     lights = []
@@ -297,7 +307,8 @@ def _swag_light(obj, matrix, scale):
         up = _mirror(turn @ Vector((0, 0, 1) if direction[2] == 0 else (0, 1, 0)))
         location = _mirror(matrix.translation) * scale + (Vector() if shadows else shines * SWAG_LIGHT_SPACING)
         lights.append(udk.Light("DirectionalLight", tuple(location), _rotator(shines, up), _color(color), intensity,
-                                shadows, specular=specular))
+                                shadows and settings.cast_shadows, specular=specular,
+                                **_shadows_and_channels(settings)))
     return lights
 
 
@@ -319,7 +330,7 @@ def _light(obj, matrix, scale):
     result = udk.Light(
         LIGHT_KINDS[light.type], tuple(_mirror(matrix.translation) * scale),
         _rotator(_mirror(turn @ Vector((0, 0, -1))), _mirror(turn @ Vector((0, 1, 0)))),
-        _color(color / peak), 1.0, light.use_shadow)
+        _color(color / peak), 1.0, light.use_shadow, **_shadows_and_channels(obj.original.rlmm))
     if light.type == 'SUN':
         result.brightness = energy
     else:

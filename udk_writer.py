@@ -143,6 +143,11 @@ class MeshActor:
     ball_indicator: bool = True
 
 
+# What light and objects can have in common: a light only reaches objects that share a channel with it
+LIGHTING_CHANNELS = ("BSP", "Static", "Dynamic", "CompositeDynamic", "Skybox", *(f"Unnamed_{i}" for i in range(1, 7)))
+LIGHT_CHANNELS = LIGHTING_CHANNELS[:4]  # the ones a light normally has
+
+
 @dataclass
 class Light:
     kind: str                           # "PointLight", "SpotLight" or "DirectionalLight"
@@ -150,7 +155,12 @@ class Light:
     rotation: tuple                     # shines along its own +X
     color: tuple                        # (r, g, b), 0 to 255
     brightness: float
-    shadows: bool = True
+    shadows: bool = True                # any at all
+    static_shadows: bool = True
+    dynamic_shadows: bool = True
+    shadow_quality: str = "SFQ_High"    # a value of EShadowFilterQuality
+    shadow_color: tuple = (0.342697,) * 3       # what shadows are multiplied by
+    channels: tuple = LIGHT_CHANNELS
     radius: float = 1024.0              # point and spot
     inner_angle: float = 0.0            # spot, degrees from the axis
     outer_angle: float = 44.0
@@ -844,8 +854,14 @@ def write_map(m):
                              p.rotator("Rotation", light.rotation), p.name_("Tag", light.kind)])
         props = [p.guid("LightGuid"), p.guid("LightmapGuid"), p.float("Brightness", light.brightness),
                  p.struct("LightColor", "Color", bytes([*reversed(light.color), 0])),     # B, G, R, A
-                 *(p.bool(n, light.shadows) for n in ("CastShadows", "CastStaticShadows", "CastDynamicShadows")),
-                 channels("BSP", "Static", "Dynamic")]
+                 p.bool("CastShadows", light.shadows),
+                 p.bool("CastStaticShadows", light.shadows and light.static_shadows),
+                 p.bool("CastDynamicShadows", light.shadows and light.dynamic_shadows),
+                 p.enum("ShadowFilterQuality", "EShadowFilterQuality", light.shadow_quality),
+                 p.struct("ModShadowColor", "LinearColor", pack(
+                     "<4f", *(light.shadow_color if light.shadows else (1.0,) * 3), 1.0)),
+                 p.struct("LightingChannels", "LightingChannelContainer", [
+                     p.bool("bInitialized", True), *(p.bool(n, n in light.channels) for n in LIGHTING_CHANNELS)])]
         if not light.shadows:                                           # moving objects have another kind, too
             props += [p.bool("bCastCompositeShadow", False), p.bool("bAffectCompositeShadowDirection", False)]
         if light.kind != "DirectionalLight":
@@ -853,12 +869,9 @@ def write_map(m):
         if light.kind == "SpotLight":
             props += [p.float("InnerConeAngle", light.inner_angle), p.float("OuterConeAngle", light.outer_angle)]
         if light.specular is not None:                                  # one of a set, as in UDK's template maps
-            shade = 0.342697 if light.shadows else 1.0                  # what shadows are multiplied by
             props += [
                 p.struct("LightmassSettings", "LightmassDirectionalLightSettings", [p.float("LightSourceAngle", 1.0)]),
                 p.enum("LightAffectsClassification", "ELightAffectsClassification", "LAC_USER_SELECTED"),
-                p.struct("ModShadowColor", "LinearColor", pack("<4f", shade, shade, shade, 1.0)),
-                p.enum("ShadowFilterQuality", "EShadowFilterQuality", "SFQ_Medium"),
                 p.float("ReflectionSpecularBrightness", light.specular)]
         p.fill_component(component, props)
         lights.append(actor)

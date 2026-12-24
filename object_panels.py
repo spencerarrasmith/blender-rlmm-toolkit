@@ -4,6 +4,8 @@ import bpy
 
 from . import icons
 from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, SWAG_LIGHT, TYPE_KEY
+from .export_udk import LIGHT_KINDS
+from .udk_writer import LIGHTING_CHANNELS
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
@@ -47,6 +49,25 @@ def _draw_swag_light(layout, settings):
         row.prop(settings, name + "_color", text="")
 
 
+def _draw_shadows(layout, settings):
+    obj = settings.id_data
+    # Blender's lights have a setting for this. It's the same one as in the Data tab
+    owner, name = (obj.data, "use_shadow") if obj.type == 'LIGHT' else (settings, "cast_shadows")
+    layout.prop(owner, name, text="Cast Shadows")
+    column = layout.column()
+    column.active = getattr(owner, name)
+    column.prop(settings, "cast_static_shadows")
+    column.prop(settings, "cast_dynamic_shadows")
+    column.prop(settings, "shadow_filter_quality")
+    column.prop(settings, "mod_shadow_color")
+
+
+def _draw_lighting_channels(layout, settings):
+    column = layout.column(align=True)
+    for i, name in enumerate(LIGHTING_CHANNELS):
+        column.prop(settings, "lighting_channels", index=i, text=name)
+
+
 def _draw_physical_material(layout, settings):
     layout.prop(settings, "sticky_wheels")
 
@@ -61,24 +82,26 @@ def _draw_rendering(layout, settings):
     layout.prop(settings, "show_ball_indicator")
 
 
+# (title, draw function) of each section
+_MESH_SECTIONS = [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
+                  ("Rendering", _draw_rendering)]
+_LIGHT_SECTIONS = [("Shadows", _draw_shadows), ("Lighting Channels", _draw_lighting_channels)]
 _MARKER_SECTIONS = {
-    PLAYER_SPAWN: ("Player Spawn", _draw_player_spawn),
-    PYLON: ("Pylon", _draw_pylon),
-    GOAL: ("Goal", _draw_goal),
-    BOOST_PAD: ("Boost Pad", _draw_boost_pad),
-    BOOST_PILL: ("Boost Pill", _draw_boost_pill),
-    SWAG_LIGHT: ("SwagLight", _draw_swag_light)}
+    PLAYER_SPAWN: [("Player Spawn", _draw_player_spawn)],
+    PYLON: [("Pylon", _draw_pylon)],
+    GOAL: [("Goal", _draw_goal)],
+    BOOST_PAD: [("Boost Pad", _draw_boost_pad)],
+    BOOST_PILL: [("Boost Pill", _draw_boost_pill)],
+    SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS]}
 
 
 def _sections(obj):
-    """(title, draw function) of each section that applies to the object."""
-    marker = obj.get(TYPE_KEY)
-    if marker:
-        return [_MARKER_SECTIONS[marker]] if marker in _MARKER_SECTIONS else []
-    if obj.type in MESH_TYPES:
-        return [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
-                ("Rendering", _draw_rendering)]
-    return []
+    """The sections that apply to the object."""
+    if marker := obj.get(TYPE_KEY):
+        return _MARKER_SECTIONS.get(marker, [])
+    if obj.type == 'LIGHT':
+        return _LIGHT_SECTIONS if obj.data.type in LIGHT_KINDS else []
+    return _MESH_SECTIONS if obj.type in MESH_TYPES else []
 
 
 class RLMM_PT_object(bpy.types.Panel):

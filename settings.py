@@ -4,10 +4,11 @@
 Lengths are in Blender units, like everything else in the scene. The exporter converts them.
 """
 import bpy
-from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
+from bpy.props import (BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty, StringProperty)
 
 from .add_objects import POINT_IN_SPACE, TYPE_KEY
+from .udk_writer import LIGHT_CHANNELS, LIGHTING_CHANNELS
 
 
 def _is_point(self, obj):
@@ -114,6 +115,25 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     y_plus_color: _color("towards +Y", 215, 215, 227)
     y_minus_intensity: _intensity("towards -Y", 0.1)
     y_minus_color: _color("towards -Y", 255, 244, 242)
+    # Lights
+    cast_shadows: BoolProperty(         # only for SwagLights, others use Blender's own setting
+        name="Cast Shadows", description="Whether the light from above casts shadows. The others never do",
+        default=True)
+    cast_static_shadows: BoolProperty(
+        name="Cast Static Shadows", description="Cast shadows of things that never move", default=True)
+    cast_dynamic_shadows: BoolProperty(
+        name="Cast Dynamic Shadows", description="Cast shadows of things that move, such as cars", default=True)
+    shadow_filter_quality: EnumProperty(
+        name="Shadow Filter Quality", description="How smooth the edges of shadows are",
+        items=(('SFQ_Low', "Low", ""), ('SFQ_Medium', "Medium", ""), ('SFQ_High', "High", "")), default='SFQ_High')
+    mod_shadow_color: FloatVectorProperty(
+        name="Mod Shadow Color", description="What the picture is multiplied by where there's a shadow. "
+                                             "White makes shadows invisible",
+        subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0, default=(156 / 255,) * 3)       # 9C9C9C
+    lighting_channels: BoolVectorProperty(
+        name="Lighting Channels", description="The light only reaches objects that share a channel with it. "
+                                              "Exported meshes are in Static",
+        size=len(LIGHTING_CHANNELS), default=[name in LIGHT_CHANNELS for name in LIGHTING_CHANNELS])
     # Meshes
     sticky_wheels: BoolProperty(
         name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",
