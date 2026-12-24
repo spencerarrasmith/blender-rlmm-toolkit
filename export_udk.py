@@ -10,6 +10,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import bmesh
 import bpy
 import numpy as np
 from bpy.props import StringProperty
@@ -17,8 +18,10 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
 from . import kismet, materials, textures, udk_writer as udk
-from .add_objects import (BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
-                          TYPE_KEY)
+from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, DROPSHOT_TILE,
+                          DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POINT_IN_SPACE,
+                          POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
+from .settings import LOOKS
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
@@ -29,7 +32,14 @@ BOOSTS = {BOOST_PAD: ("Pad", (60.0, 0.0, 0.0)), BOOST_PILL: ("Pill", (72.0, 0.0,
 SWAG_LIGHTS = [("down", (0, 0, -1), 1.0, True), ("up", (0, 0, 1), 1.0, False),
                ("x_plus", (1, 0, 0), 0.1, False), ("x_minus", (-1, 0, 0), 0.1, False),
                ("y_plus", (0, 1, 0), 0.1, False), ("y_minus", (0, -1, 0), 0.1, False)]
-SWAG_LIGHT_SPACING = 512.0      # only to tell them apart in UDK: where a sun is makes no difference
+SWAG_LIGHT_SPACING = 128.0      # only to tell them apart in UDK: where a sun is makes no difference
+SWAG_LIGHT_ICON = 0.5           # DrawScale of those without shadows, also only for UDK
+VOLUMES = {BLOCKING_VOLUME: "BlockingVolume", DYNAMIC_TRIGGER_VOLUME: "DynamicTriggerVolume",
+           FORCE_VOLUME: "ForceVolume_TA", GRAVITY_VOLUME: "GravityVolume",
+           POST_PROCESS_VOLUME: "PostProcessVolume", TRIGGER_VOLUME: "TriggerVolume"}
+FLAT_DEPTH = 64.0               # how thick the convex collision of something flat gets, away from its top
+HULL_DIRECTIONS = 128           # PhysX allows no more than 256 corners and sides
+CAR_FLOOR_SCALE = 1.0625        # the floor for cars is a bit larger than the tile, to leave no gaps
 LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
 
 
@@ -170,6 +180,61 @@ def _tangents(positions, normals, uv, triangles):
     return tangents, signs
 
 
+def _hull(positions):
+    """The convex shape around `positions`: (vertices, triangles). Something flat gets some depth."""
+    points = np.unique(np.round(positions.astype(np.float64), 3), axis=0)
+    if len(points) > HULL_DIRECTIONS:                           # keep those that are furthest out in some direction
+        turns = np.arange(HULL_DIRECTIONS) + 0.5
+        height, around = 1 - 2 * turns / HULL_DIRECTIONS, turns * math.pi * (1 + math.sqrt(5))
+        flat = np.sqrt(1 - height ** 2)
+        points = points[np.unique(np.argmax(
+            points @ np.array([flat * np.cos(around), flat * np.sin(around), height]), axis=0))]
+    _, sizes, axes = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)
+    if len(points) < 4 or sizes[2] / math.sqrt(len(points)) < 0.5:
+        down = -axes[2] if axes[2][2] > 0 else axes[2]
+        points = np.concatenate([points, points + down * FLAT_DEPTH])
+    shape = bmesh.new()
+    try:
+        bmesh.ops.convex_hull(shape, input=[shape.verts.new(point) for point in points])
+        used = [vert for vert in shape.verts if vert.link_faces]
+        shape.verts.index_update()
+        index = {vert: i for i, vert in enumerate(used)}
+        triangles = [[index[loop.vert] for loop in corners] for corners in shape.calc_loop_triangles()]
+        return np.array([vert.co for vert in used], np.float64), np.array(triangles, np.int32)
+    finally:
+        shape.free()
+
+
+def _plain_mesh(name, corners, faces):
+    """A udk.Mesh of flat faces, for collision. Their corners go clockwise as seen from the front."""
+    corners = np.array(corners, np.float64)
+    positions = np.concatenate([corners[list(face)] for face in faces])
+    normals, triangles, first = [], [], 0
+    for face in faces:
+        a, b, c = corners[list(face[:3])]
+        normal = np.cross(c - a, b - a)
+        normals += [normal / np.linalg.norm(normal)] * len(face)
+        triangles += [(first, first + k, first + k + 1) for k in range(1, len(face) - 1)]
+        first += len(face)
+    normals, triangles = np.array(normals), np.array(triangles, np.int32)
+    uv = np.zeros((len(positions), 2))
+    tangents, signs = _tangents(positions, normals, uv, triangles)
+    return udk.Mesh(name, positions.astype(np.float32), normals, tangents, signs, [uv], triangles, [len(triangles)])
+
+
+def _tile_pieces(scale, taken):
+    """What a Dropshot tile refers to besides its own mesh: its collision, and an empty mesh.
+
+    A mesh can't be stored without any triangles, so the empty one has one that is too small to see."""
+    side = TILE_WIDTH * scale / 2
+    corner = 2 * side / math.sqrt(3)
+    empty = _plain_mesh(_identifier("Empty", taken), [(0, 0, 0), (0, 0.1, 0), (0.1, 0, 0)], [(0, 1, 2)])
+    empty.solid = False
+    return _plain_mesh(_identifier("DropshotTileCollision", taken), [
+        (-corner / 2, -side, 0), (-corner, 0, 0), (-corner / 2, side, 0), (corner / 2, side, 0), (corner, 0, 0),
+        (corner / 2, -side, 0)], [range(6)]), empty
+
+
 # ------------------------------------------------------------------ materials
 
 def _picture(image):
@@ -308,6 +373,7 @@ def _swag_light(obj, matrix, scale):
         location = _mirror(matrix.translation) * scale + (Vector() if shadows else shines * SWAG_LIGHT_SPACING)
         lights.append(udk.Light("DirectionalLight", tuple(location), _rotator(shines, up), _color(color), intensity,
                                 shadows and settings.cast_shadows, specular=specular,
+                                icon_scale=1.0 if shadows else SWAG_LIGHT_ICON,
                                 **_shadows_and_channels(settings)))
     return lights
 
@@ -341,7 +407,7 @@ def _light(obj, matrix, scale):
     return result
 
 
-# ------------------------------------------------------------------ goals and boosts
+# ------------------------------------------------------------------ volumes, goals and boosts
 
 def _sheared(turn):
     x, y, z = (column.normalized() for column in turn.col)
@@ -359,21 +425,66 @@ def _point(location, turn, scale):
                      _rotator(_mirror(turn @ Vector((0, -1, 0))), _mirror(turn @ Vector((0, 0, 1)))))
 
 
+def _box(obj, matrix, scale):
+    """The object's bounding box: the middle of its front, which is towards its own -Y, and its center, rotation and
+    half its size as Unreal has them."""
+    corners = [Vector(corner) for corner in obj.bound_box]
+    low, high = (Vector(pick(c[k] for c in corners) for k in range(3)) for pick in (min, max))
+    center = (low + high) / 2
+    return matrix @ Vector((center.x, low.y, center.z)), (
+        tuple(_mirror(matrix @ center) * scale), _facing(matrix.to_3x3()),
+        tuple(abs(s) * (b - a) / 2 * scale for s, a, b in zip(matrix.to_scale(), low, high)))
+
+
+def _is_box(obj):
+    """Whether the object's faces only use the corners of its bounding box."""
+    corners = [Vector(corner) for corner in obj.bound_box]
+    size = max((corners[0] - corners[6]).length, 1e-6)
+    return all(min((obj.data.vertices[i].co - corner).length for corner in corners) < 1e-4 * size
+               for polygon in obj.data.polygons for i in polygon.vertices)
+
+
+def _volume(obj, marker, matrix, scale):
+    """The udk.Volume. Objects in its settings are Blender's."""
+    settings, values = obj.original.rlmm, []
+    if marker == BLOCKING_VOLUME:
+        pass                                                    # its channel belongs to the brush
+    elif marker == DYNAMIC_TRIGGER_VOLUME:
+        values = [("bEnabled", "bool", settings.trigger_enabled)]
+    elif marker == GRAVITY_VOLUME:
+        values = [("GravityZ", "float", settings.gravity_z)]
+    elif marker == FORCE_VOLUME:
+        custom = settings.force_direction == 'EFD_Custom'
+        values = [("ForceDirection", {"enum": "EForceDirection"}, settings.force_direction),
+                  ("ConstantForceMode", {"enum": "EForceMode"}, settings.constant_force_mode),
+                  ("EnterForceMode", {"enum": "EForceMode"}, settings.enter_force_mode),
+                  ("ConstantForce", "float", settings.constant_force), ("EnterForce", "float", settings.enter_force),
+                  ("CustomForceDirection", {"object": "Actor"}, settings.custom_force_direction if custom else None)]
+    elif marker == POST_PROCESS_VOLUME:
+        changed = [(name, "float" if isinstance(default, float) else "vector", getattr(settings, own))
+                   for own, name, _, _, default in LOOKS if getattr(settings, "use_" + own)]
+        changed.append(("Scene_InterpolationDuration", "float", settings.look_duration))
+        names = {name for name, *_ in changed}
+        # Unreal changes most things unless told not to
+        switches = [(f"bOverride_{name}", "bool", name in names) for name in udk.POST_PROCESS_SWITCHES]
+        values = [("Priority", "float", settings.look_priority),
+                  ("bOverrideWorldPostProcessChain", "bool", settings.look_override_chain),
+                  ("Settings", {"struct": "PostProcessSettings"}, [*switches, *changed]),
+                  ("bEnabled", "bool", settings.look_enabled)]
+    return udk.Volume(VOLUMES[marker], *_box(obj, matrix, scale)[1], values,
+                      settings.blocking_channel if marker == BLOCKING_VOLUME else None)
+
+
 def _goal(obj, matrix, scale, orientation, direction):
     """The object's bounding box. Its front, towards its own -Y, is where the ball comes in.
 
     For each point that is None, it gets one in the middle of that side. Returns the goal and the new points."""
-    corners = [Vector(corner) for corner in obj.bound_box]
-    low, high = (Vector(pick(c[k] for c in corners) for k in range(3)) for pick in (min, max))
-    turn, size = matrix.to_3x3(), matrix.to_scale()
-    center = (low + high) / 2
-    front = matrix @ Vector((center.x, low.y, center.z))
+    front, box = _box(obj, matrix, scale)
+    turn = matrix.to_3x3()
     made = [] if orientation and direction else [_point(front, turn, scale)]
     settings = obj.original.rlmm
     goal = udk.Goal(
-        tuple(_mirror(matrix @ center) * scale), _facing(turn),
-        tuple(abs(s) * (b - a) / 2 * scale for s, a, b in zip(size, low, high)),
-        orientation or made[0], direction or made[0],
+        *box, orientation or made[0], direction or made[0],
         settings.team_num, settings.points_to_award, settings.goal_enabled, not settings.no_goal_indicator,
         settings.only_goals_from_direction)
     return goal, made
@@ -388,6 +499,34 @@ def _boost(obj, marker, matrix, scale, material):
                      tuple(abs(s) for s in matrix.to_scale()), material)
 
 
+# ------------------------------------------------------------------ actors with meshes
+
+def _mesh_actor(marker, settings):
+    """What udk.MeshActor calls the object's settings."""
+    if marker == DROPSHOT_TILE:
+        return {"kind": "BreakOutActor_Platform_TA", "team": settings.tile_team,
+                "max_damage": settings.tile_max_damage}
+    if settings.actor_type in {'InterpActor', 'CarDemoActor_TA'}:
+        return {"kind": settings.actor_type, "hidden": settings.hidden_game}
+    return {"sticky": settings.sticky_wheels, "channel": settings.rb_channel,
+            "block_rigid_body": settings.block_rigid_body, "disable_all_rigid_body": settings.disable_all_rigid_body,
+            "ball_indicator": settings.show_ball_indicator}
+
+
+def _finish_tiles(tiles, scale, taken):
+    """Tell Dropshot tiles about each other: those of the same team one tile away. tiles: (udk.MeshActor, size)"""
+    if not tiles:
+        return
+    pieces = _tile_pieces(scale, taken)
+    places = np.array([tile.location for tile, _ in tiles])
+    sizes, teams = np.array([size for _, size in tiles]), np.array([tile.team for tile, _ in tiles])
+    for i, (tile, size) in enumerate(tiles):
+        reach = 1.05 * TILE_WIDTH * scale * np.maximum(sizes, size)
+        near = (np.linalg.norm(places - places[i], axis=1) < reach) & (teams == tile.team)
+        near[i] = False
+        tile.pieces, tile.neighbors = pieces, [tiles[k][0] for k in np.flatnonzero(near)]
+
+
 # ------------------------------------------------------------------ scene
 
 def scene_to_map(context, name):
@@ -397,8 +536,11 @@ def scene_to_map(context, name):
     materials.apply_choices()
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
-    actors, lights, spawns, pylons, goals, boosts, warnings = [], [], [], [], [], [], []
+    actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
+    tiles = []                          # (udk.MeshActor, size)
     placed = {}                         # {object: what it is in the map}, for Kismet
+    floor_actors = []                   # what cars drive on when a tile is gone
+    kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
     looks = _Materials(taken)
@@ -413,7 +555,7 @@ def scene_to_map(context, name):
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
         source = instance.parent.original if instance.is_instance else None
-        before = spawns, pylons, boosts, lights, actors
+        before = spawns, pylons, boosts, lights, volumes, actors
         counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
@@ -426,7 +568,7 @@ def scene_to_map(context, name):
                                     tuple(v * scale for v in settings.field_extent)))
         elif marker == POINT_IN_SPACE:
             points[source, obj.original] = _point(matrix.translation, turn, scale)
-        elif marker in (GOAL, *BOOSTS):
+        elif marker in (GOAL, *BOOSTS, *VOLUMES):
             if min(abs(s) for s in matrix.to_scale()) < 1e-6:
                 warnings.append(f"{obj.name}: scaled to nothing, skipped")
                 continue
@@ -434,6 +576,10 @@ def scene_to_map(context, name):
                 warnings.append(f"{obj.name}: can't be slanted, exported straight")
             if marker == GOAL:
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
+            elif marker in VOLUMES:
+                volumes.append(_volume(obj, marker, matrix, scale))
+                if not _is_box(obj):
+                    warnings.append(f"{obj.name}: volumes can only be boxes, exported as the box around it")
             else:
                 boosts.append(_boost(obj, marker, matrix, scale, looks.of_boost(obj, marker)))
         elif marker == SWAG_LIGHT:
@@ -444,13 +590,16 @@ def scene_to_map(context, name):
             elif light := _light(obj, matrix, scale):
                 lights.append(light)
         elif obj.type == 'MESH':                                # curves, text and such come up as meshes too
+            traits = _mesh_actor(marker, settings)
+            follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
+            solid = "heavy" if follow else "convex" if marker else ""
             _, rotation, size = matrix.decompose()
             straight = min(size) > 1e-6 and all(
                 abs(a - b) < 1e-4 * max(size) for made, row in
                 zip(rotation.to_matrix() @ Matrix.Diagonal(size), turn) for a, b in zip(made, row))
             if straight:
                 # Unreal can place this itself, so objects with the same geometry share one mesh
-                key = obj.data.as_pointer()
+                key = obj.data.as_pointer(), solid
                 if key not in shared:
                     shared[key] = _meshes(obj, Matrix(), scale, obj.data.name, taken)
                 meshes = shared[key]
@@ -462,11 +611,27 @@ def scene_to_map(context, name):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
-            actors += [udk.MeshActor(
-                mesh, *placing, sticky=settings.sticky_wheels, materials=looks.of(obj, sections),
-                channel=settings.rb_channel, block_rigid_body=settings.block_rigid_body,
-                disable_all_rigid_body=settings.disable_all_rigid_body, ball_indicator=settings.show_ball_indicator)
-                for mesh, sections in meshes]
+            for mesh, _ in meshes:
+                if solid and mesh.hull is None:
+                    mesh.hull, mesh.heavy = _hull(mesh.positions), solid == "heavy"
+            made = [udk.MeshActor(mesh, *placing, materials=looks.of(obj, sections), **traits)
+                    for mesh, sections in meshes]
+            actors += made
+            if follow:
+                kactors += [(udk.MeshActor(actor.mesh, *placing, kind="KActor", hidden=True,
+                                           sticky=settings.sticky_wheels), actor) for actor in made]
+            if marker == DROPSHOT_TILE:
+                tiles += [(actor, max(size)) for actor in made]
+                if settings.tile_car_collision:
+                    # Its own copy, because the tile's is only as solid as its convex shape
+                    floors = shared.setdefault((key if straight else obj.name, "floor"), [
+                        replace(mesh, name=_identifier(f"{mesh.name}_CarCollision", taken), hull=None)
+                        for mesh, _ in meshes])
+                    x, y, z = placing[2] if straight else (1.0, 1.0, 1.0)
+                    floor_scale = x * CAR_FLOOR_SCALE, y * CAR_FLOOR_SCALE, z
+                    floor_actors += [udk.MeshActor(
+                        mesh, placing[0], placing[1] if straight else (0, 0, 0), floor_scale, hidden=True,
+                        channel="RBCC_VehicleBlocker") for mesh in floors]
         if not source:
             made = [items[count] for items, count in zip(before, counts) if len(items) > count]
             made += [points[None, obj.original]] if marker == POINT_IN_SPACE else []
@@ -482,28 +647,38 @@ def scene_to_map(context, name):
             if point and used.setdefault(id(point), obj) != obj:
                 warnings.append(f"{obj.name}: shares its {target.name} with {used[id(point)].name}")
             chosen.append(point)
-        goal, made = _goal(obj.evaluated_get(depsgraph), matrix, scale, *chosen)
+        goal, new_points = _goal(obj.evaluated_get(depsgraph), matrix, scale, *chosen)
         goals.append(goal)
         if not source:
             placed[obj] = goal
-        made_points += made
+        made_points += new_points
+
+    _finish_tiles(tiles, scale, taken)
+    for volume in volumes:
+        for i, (name, kind, value) in enumerate(volume.settings):
+            if isinstance(value, bpy.types.Object):
+                if value not in placed:
+                    warnings.append(f"The force of a volume goes by {value.name}, which isn't in the map")
+                volume.settings[i] = name, kind, placed.get(value)
 
     if len(pylons) != 1:
-        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > RLMM Toolkit > Pylon)")
+        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} "
+                          "(Add > RLMM Toolkit > Gameplay > Pylon)")
     if not spawns:
-        raise ExportError("A map needs a Player Spawn (Add > RLMM Toolkit > Player Spawn)")
+        raise ExportError("A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn)")
     warnings += looks.finish()
-    nodes, kismet_warnings = kismet.to_udk(placed)
+    nodes, kismet_warnings = kismet.to_udk(placed, kactors)
     warnings += kismet_warnings
-    if not actors:
+    if not any(actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):
         warnings.append("There are no meshes to drive on")
     if not lights:
         warnings.append("There are no lights, the map will be dark")
     world = context.scene.rlmm
     all_points = [*points.values(), *made_points]
+    actors += [kactor for kactor, _ in kactors] + floor_actors
     return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), nodes), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
@@ -526,8 +701,8 @@ class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
         for warning in dict.fromkeys(warnings):                 # each once
             self.report({'WARNING'}, warning)
         self.report({'INFO'}, f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights, "
-                              f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals and "
-                              f"{len(scene_map.boosts)} boosts to {path.name}")
+                              f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals, "
+                              f"{len(scene_map.volumes)} volumes and {len(scene_map.boosts)} boosts to {path.name}")
         return {'FINISHED'}
 
 

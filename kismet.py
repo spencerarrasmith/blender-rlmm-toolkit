@@ -105,6 +105,7 @@ _READ = {("SeqAct_CheckRotationAngle_TA", "Actor To Check"), ("SeqAct_Deproject"
          ("SeqAct_SetBreakoutTileDamage_TA", "Damage"), ("SeqAct_SetLocation", "Target")}
 # Variables that nothing can be written to
 _FIXED = {"InterpData", "SeqVar_ObjectVolume", "SeqVar_RandomFloat", "SeqVar_RandomInt"}
+FOLLOW_DELAY = 0.008                    # 120 times a second: at exactly 1/120, rounding could skip every other time
 VALUE, ASSIGN = "Value", "Assign"       # the connectors of variables
 
 
@@ -411,6 +412,13 @@ class _KismetNode:
             return link.get("property") not in {name for name, *_ in self.data["settings"]}
         return key in _WRITTEN or link.get("writes", False) and key not in _READ
 
+    def link_of(self, socket):
+        """(position, connector in kismet_nodes.json) that a connector for variables is made from."""
+        links = self.data.get("variables", ())
+        name = links[0]["name"] if hasattr(self, "NumberOfInputs") and not socket.is_output else socket.name
+        return next(((i, link) for i, link in enumerate(links) if link["name"] == name and not socket.exposed),
+                    (len(links), {"name": socket.name, "min": 0}))
+
     def variable_sockets(self):
         return [socket for socket in (*self.inputs, *self.outputs) if socket.bl_idname == RLMM_KismetVariable.__name__]
 
@@ -433,6 +441,13 @@ class _KismetNode:
         if hasattr(self, "LinkCount"):
             _match(self.outputs, [f"Link {i + 1}" for i in range(max(self.LinkCount, 1))],
                    lambda name: self.add_impulse(self.outputs, {"name": name}), rename=True)
+        if hasattr(self, "NumberOfInputs"):             # UDK gives all of them the same name
+            link = self.data["variables"][0]
+            sockets = [socket for socket in self.variable_sockets() if not (socket.is_output or socket.exposed)]
+            for i in range(len(sockets), max(self.NumberOfInputs, 1)):
+                self.add_variable({**link, "name": f'{link["name"]} {i + 1}'})
+            for socket in sockets[max(self.NumberOfInputs, 1):]:
+                self.inputs.remove(socket)
         for name, value in (("ClassArray", "ClassName"), ("SupportedValues", "ObjectValue")):
             if values := getattr(self, name, None):     # the last one is what happens if none of the others fit
                 names = [_shown(entry, value) or f"Value {i + 1}" for i, entry in enumerate(list(values)[:-1])]
@@ -658,6 +673,8 @@ def _fits(start, end):
         return False
     given = getattr(held[0].node, "ExpectedType", held[0].expected)     # some stand for another variable
     wanted = (end if held[0] == start else start).expected
+    if held[0] == start and wanted == "SeqVar_Vector" and _is_a(given, "SeqVar_Object"):
+        return True                                                     # it's read as the object's location
     return ANY in (given, wanted) or _is_a(given, wanted)
 
 
@@ -856,14 +873,13 @@ class _Export:
         item.inputs, item.outputs = impulses(node.inputs), impulses(node.outputs)
         if node.data["kind"] == "Variable":
             return
-        given = {link["name"]: (i, link) for i, link in enumerate(node.data.get("variables", ()))}
-        found = [(len(given), {"min": 0}, socket) if socket.exposed else (*given.get(socket.name, (0, {})), socket)
-                 for socket in node.variable_sockets()]
+        found = [(*node.link_of(socket), socket) for socket in node.variable_sockets()]
         for _, link, socket in sorted(found, key=lambda entry: entry[0]):       # in UDK's order
+            kind = link.get("any", socket.expected)
             variables[socket] = udk.KismetVariable(
-                socket.name, socket.expected, _package(socket.expected), setting=socket.setting,
+                link["name"], kind, _package(kind), setting=socket.setting,
                 writes=socket.writes, never_read=link.get("never_read", False), modifies=link.get("modifies", False),
-                any_kind=link.get("any", False), hidden=socket.hide, least=link.get("min", 1),
+                any_kind="any" in link, hidden=socket.hide, least=link.get("min", 1),
                 most=link.get("max", 255))
             item.variables.append(variables[socket])
 
@@ -876,8 +892,40 @@ def _rounded(value):
     return {key: _rounded(item) for key, item in value.items()} if isinstance(value, dict) else value
 
 
-def to_udk(placed):
+def _new_node(cls, location, *settings):
+    """A udk_writer.KismetNode that isn't from a tree."""
+    data = NODES[cls]
+    return udk.KismetNode(
+        cls, _package(cls), data["version"], location=location, settings=list(settings),
+        inputs=[udk.KismetImpulse(link["name"]) for link in data.get("inputs") or ()],
+        outputs=[udk.KismetImpulse(link["name"]) for link in data.get("outputs") or ()],
+        variables=[udk.KismetVariable(
+            link["name"], link["type"], _package(link["type"]), setting=link.get("property", ""),
+            hidden=link.get("hidden", False)) for link in data.get("variables") or ()])
+
+
+def _follow(pairs, y):
+    """Nodes, from `y` down, that keep teleporting actors to others for as long as the map runs.
+    pairs: (what moves, where to), as udk_writer has them"""
+    start = _new_node("SeqEvent_LevelLoaded", (0, y))
+    nodes = [start]
+    for i, pair in enumerate(pairs):
+        teleport = _new_node("SeqAct_Teleport", (300, y + 250 * i))
+        start.outputs[0].links.append((teleport, 0))
+        teleport.outputs[0].links.append((teleport, 0))
+        teleport.outputs[0].delay = FOLLOW_DELAY
+        nodes.append(teleport)
+        for k, actor in enumerate(pair):
+            variable = _new_node("SeqVar_Object", (260 + 130 * k, y + 250 * i + 110),
+                                 ("ObjValue", {"object": "Object"}, actor))
+            teleport.variables[k].links.append(variable)        # Target, Destination
+            nodes.append(variable)
+    return nodes
+
+
+def to_udk(placed, followers=()):
     """All of the file's Kismet as (udk_writer.KismetNodes, warnings). `placed`: {object: what it is in the map}.
+    followers: (what moves, where to) of things that should keep up with others.
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
@@ -895,6 +943,8 @@ def to_udk(placed):
             item = udk.KismetNode(SEQUENCE, location=(0, 200 * len(nodes)))
             export.sequence(item, inside, tree.name)
             nodes.append(item)
+    if followers:
+        nodes += _follow(followers, max((node.location[1] for node in nodes), default=-600) + 600)
     warnings = []
     if export.missing:
         warnings.append("Kismet refers to objects that aren't in the map: " + ", ".join(sorted(export.missing)))

@@ -3,8 +3,10 @@
 import bpy
 
 from . import icons
-from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, SWAG_LIGHT, TYPE_KEY
+from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME,
+                          GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TYPE_KEY)
 from .export_udk import LIGHT_KINDS
+from .settings import LOOKS
 from .udk_writer import LIGHTING_CHANNELS
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
@@ -49,6 +51,55 @@ def _draw_swag_light(layout, settings):
         row.prop(settings, name + "_color", text="")
 
 
+def _draw_blocking_volume(layout, settings):
+    layout.prop(settings, "blocking_channel")
+
+
+def _draw_dynamic_trigger_volume(layout, settings):
+    layout.prop(settings, "trigger_enabled")
+
+
+def _draw_force_volume(layout, settings):
+    layout.prop(settings, "force_direction")
+    if settings.force_direction == 'EFD_Custom':
+        layout.prop(settings, "custom_force_direction")
+    layout.prop(settings, "constant_force_mode")
+    layout.prop(settings, "constant_force")
+    layout.prop(settings, "enter_force_mode")
+    layout.prop(settings, "enter_force")
+
+
+def _draw_gravity_volume(layout, settings):
+    layout.prop(settings, "gravity_z")
+
+
+def _draw_post_process_volume(layout, settings):
+    layout.prop(settings, "look_enabled")
+    layout.prop(settings, "look_priority")
+    layout.prop(settings, "look_override_chain")
+    layout.prop(settings, "look_duration")
+    for name, _, label, *_ in LOOKS:
+        row = layout.row(heading=label)
+        row.prop(settings, "use_" + name, text="")
+        value = row.row()
+        value.active = getattr(settings, "use_" + name)
+        value.prop(settings, name, text="")
+
+
+def _draw_dropshot_tile(layout, settings):
+    layout.prop(settings, "tile_team")
+    layout.prop(settings, "tile_max_damage")
+    layout.prop(settings, "tile_car_collision")
+
+
+def _draw_actor(layout, settings):
+    layout.prop(settings, "actor_type")
+
+
+def _draw_hidden(layout, settings):
+    layout.prop(settings, "hidden_game")
+
+
 def _draw_shadows(layout, settings):
     obj = settings.id_data
     # Blender's lights have a setting for this. It's the same one as in the Data tab
@@ -78,13 +129,26 @@ def _draw_collisions(layout, settings):
     layout.prop(settings, "disable_all_rigid_body")
 
 
+def _draw_interp_collisions(layout, settings):
+    layout.prop(settings, "generate_kactor")
+
+
+def _draw_interp_physical_material(layout, settings):
+    layout.active = settings.generate_kactor
+    _draw_physical_material(layout, settings)
+
+
 def _draw_rendering(layout, settings):
     layout.prop(settings, "show_ball_indicator")
 
 
 # (title, draw function) of each section
-_MESH_SECTIONS = [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
-                  ("Rendering", _draw_rendering)]
+_MESH_SECTIONS = {
+    'StaticMeshActor': [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
+                        ("Rendering", _draw_rendering)],
+    'InterpActor': [("Physical Material", _draw_interp_physical_material), ("Collisions", _draw_interp_collisions),
+                    ("Rendering", _draw_hidden)],
+    'CarDemoActor_TA': [("Rendering", _draw_hidden)]}
 _LIGHT_SECTIONS = [("Shadows", _draw_shadows), ("Lighting Channels", _draw_lighting_channels)]
 _MARKER_SECTIONS = {
     PLAYER_SPAWN: [("Player Spawn", _draw_player_spawn)],
@@ -92,7 +156,13 @@ _MARKER_SECTIONS = {
     GOAL: [("Goal", _draw_goal)],
     BOOST_PAD: [("Boost Pad", _draw_boost_pad)],
     BOOST_PILL: [("Boost Pill", _draw_boost_pill)],
-    SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS]}
+    SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS],
+    BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume)],
+    DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
+    FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
+    GRAVITY_VOLUME: [("Gravity Volume", _draw_gravity_volume)],
+    POST_PROCESS_VOLUME: [("Post Process Volume", _draw_post_process_volume)],
+    DROPSHOT_TILE: [("Dropshot Tile", _draw_dropshot_tile)]}
 
 
 def _sections(obj):
@@ -101,7 +171,7 @@ def _sections(obj):
         return _MARKER_SECTIONS.get(marker, [])
     if obj.type == 'LIGHT':
         return _LIGHT_SECTIONS if obj.data.type in LIGHT_KINDS else []
-    return _MESH_SECTIONS if obj.type in MESH_TYPES else []
+    return [("Actor", _draw_actor), *_MESH_SECTIONS.get(obj.rlmm.actor_type, [])] if obj.type in MESH_TYPES else []
 
 
 class RLMM_PT_object(bpy.types.Panel):

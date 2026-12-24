@@ -27,6 +27,34 @@ def _color(direction, *default):
                                default=[(value / 255) ** 2.2 for value in default])
 
 
+def _force_mode(name, when, default):
+    return EnumProperty(name=name, description=f"What kind of push there is {when}", items=[
+        (f"ForceMode_{mode}", label, "") for mode, label in (
+            ("Force", "Force"), ("Impulse", "Impulse"), ("Velocity", "Velocity"), ("SmoothImpulse", "Smooth Impulse"),
+            ("SmoothVelocity", "Smooth Velocity"), ("Acceleration", "Acceleration"))], default=default)
+
+
+# What a Post Process Volume can change: the setting, UDK's name, label, description, default
+LOOKS = [
+    ("bloom_scale", "Bloom_Scale", "Bloom Scale", "how strong the glow around bright things is", 1.0),
+    ("bloom_threshold", "Bloom_Threshold", "Bloom Threshold", "how bright things have to be to glow", 1.0),
+    ("look_desaturation", "Scene_Desaturation", "Desaturation", "0 keeps the colors, 1 makes the picture gray", 0.0),
+    ("look_colorize", "Scene_Colorize", "Colorize", "what the colors are multiplied by", (1.0, 1.0, 1.0)),
+    ("look_high_lights", "Scene_HighLights", "High Lights", "the level of the brightest colors", (1.0, 1.0, 1.0)),
+    ("look_mid_tones", "Scene_MidTones", "Mid Tones", "the level of the colors in between", (1.0, 1.0, 1.0)),
+    ("look_shadows", "Scene_Shadows", "Shadows", "the level of the darkest colors", (0.0, 0.0, 0.0)),
+    ("look_grain", "Scene_ImageGrainScale", "Image Grain Scale", "how much noise there is", 0.0)]
+
+
+def _look(label, description, default):
+    """[(whether a Post Process Volume changes something), (to what)]"""
+    use = BoolProperty(name=label, description=f"Change this inside the volume: {description}", default=False)
+    options = {"name": label, "description": description[0].upper() + description[1:], "min": 0.0, "default": default}
+    if isinstance(default, tuple):
+        return use, FloatVectorProperty(subtype='COLOR', size=3, soft_max=2.0, **options)
+    return use, FloatProperty(soft_max=max(1.0, 2 * default), **options)
+
+
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
     scene_shadows: FloatVectorProperty(
         name="Scene Shadows", description="Darkens the shadows of the whole picture. Higher values are darker",
@@ -149,9 +177,71 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     disable_all_rigid_body: BoolProperty(
         name="Disable All Rigid Body", description="Leave this out of the physics, so that nothing collides with it",
         default=False)
+    actor_type: EnumProperty(
+        name="Actor", description="What kind of actor this is in the map",
+        items=(('StaticMeshActor', "StaticMeshActor", "Never moves. For most of a map", 0),
+               ('InterpActor', "InterpActor", "Kismet and Matinee can move it. Collides with cars and the ball if "
+                                              "Generate KActor is on", 1),
+               ('CarDemoActor_TA', "CarDemoActor", "Demolishes the cars that touch it", 3)),     # 2 was KActor
+        default='StaticMeshActor')
+    generate_kactor: BoolProperty(
+        name="Generate KActor", description="Make this solid for cars and the ball: the map gets an invisible KActor "
+                                            "in the shape of the mesh without its hollows, and Kismet that keeps "
+                                            "moving it to this InterpActor", default=False)
+    hidden_game: BoolProperty(
+        name="Hidden In Game", description="Don't show this in the game", default=False)
+    # Dropshot tiles
+    tile_team: IntProperty(
+        name="Team Index", description="The half of the floor that this belongs to. In the example map, tiles at -Y in "
+                                       "Blender are team 1", min=0, max=1, default=0)
+    tile_max_damage: IntProperty(
+        name="Max Damage", description="The tile's MaxDamage setting", min=1, default=2)
+    tile_car_collision: BoolProperty(
+        name="Car Collision", description="Add an invisible floor for cars that stays when the tile breaks. Tiles "
+                                          "themselves only stop the ball", default=True)
+    # Volumes. Numbers are as UDK shows them
+    blocking_channel: EnumProperty(
+        name="RBChannel", description="What this collides with",
+        items=(('RBCC_BlockingVolume', "RBCC_BlockingVolume", "Collides with cars and the ball"),
+               ('RBCC_Default', "RBCC_Default", "Collides with cars and the ball"),
+               ('RBCC_VehicleBlocker', "RBCC_VehicleBlocker", "Only blocks cars"),
+               ('RBCC_BallBlocker', "RBCC_BallBlocker", "Only blocks the ball")),
+        default='RBCC_BlockingVolume')
+    trigger_enabled: BoolProperty(
+        name="Enabled", description="Whether this works from the start", default=True)
+    gravity_z: FloatProperty(
+        name="Gravity Z", description="Gravity inside the volume, in Unreal units per second squared. Negative values "
+                                      "pull down. Rocket League's normal gravity is -650", default=-520.0)
+    force_direction: EnumProperty(
+        name="Force Direction", description="Where things are pushed",
+        items=(('EFD_VolumeRotation', "Volume Rotation", "Along the volume's own +X, where its arrow points"),
+               ('EFD_ActorVelocity', "Actor Velocity", "Where the car or ball is already going"),
+               ('EFD_Custom', "Custom", "As the object below says")), default='EFD_VolumeRotation')
+    custom_force_direction: PointerProperty(
+        name="Custom Force Direction", description="The object that gives the direction, such as a Point In Space",
+        type=bpy.types.Object)
+    constant_force_mode: _force_mode("Constant Force Mode", "as long as something is inside", 'ForceMode_Force')
+    constant_force: FloatProperty(
+        name="Constant Force", description="How strong the push is as long as something is inside", default=0.0)
+    enter_force_mode: _force_mode("Enter Force Mode", "when something enters", 'ForceMode_Impulse')
+    enter_force: FloatProperty(
+        name="Enter Force", description="How strong the push is when something enters", default=0.0)
+    look_enabled: BoolProperty(name="Enabled", description="Whether this works from the start", default=True)
+    look_priority: FloatProperty(
+        name="Priority", description="Where volumes overlap, the one with the highest priority counts", default=0.0)
+    look_override_chain: BoolProperty(
+        name="Override World Post Process Chain", description="The volume's bOverrideWorldPostProcessChain setting",
+        default=False)
+    look_duration: FloatProperty(
+        name="Interpolation Duration", description="Seconds until the picture has changed after entering", min=0.0,
+        default=1.0)
     show_ball_indicator: BoolProperty(
         name="Show Ball Indicator", description="Draw the circle that shows where the ball is on this surface. "
                                                 "Sets bAcceptsDynamicDecals", default=True)
+
+
+for _name, _, *_about in LOOKS:
+    RLMM_ObjectSettings.__annotations__.update(zip((f"use_{_name}", _name), _look(*_about)))
 
 
 class RLMM_MaterialSettings(bpy.types.PropertyGroup):

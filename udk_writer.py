@@ -100,6 +100,9 @@ class Mesh:
     triangles: np.ndarray               # (triangles, 3)
     sections: list                      # how many triangles have each material, in order
     colors: np.ndarray = None           # (vertices, 4) of uint8 as blue, green, red, alpha, or none
+    hull: tuple = None                  # its collision as a convex shape: (vertices, triangles). None: every triangle
+    heavy: bool = False                 # for the hull
+    solid: bool = True                  # False: it never collides
 
 
 @dataclass
@@ -141,6 +144,13 @@ class MeshActor:
     block_rigid_body: bool = True
     disable_all_rigid_body: bool = False
     ball_indicator: bool = True
+    kind: str = "StaticMeshActor"       # or another key of _MESH_ACTORS
+    hidden: bool = False                # in the game
+    # Dropshot tiles
+    team: int = 0
+    max_damage: int = 2
+    neighbors: list = field(default_factory=list)       # other MeshActors
+    pieces: tuple = ()                  # Meshes: its collision, and an empty one
 
 
 # What light and objects can have in common: a light only reaches objects that share a channel with it
@@ -165,6 +175,7 @@ class Light:
     inner_angle: float = 0.0            # spot, degrees from the axis
     outer_angle: float = 44.0
     specular: float = None              # how much it shows in reflections. None leaves that to the game
+    icon_scale: float = 1.0             # of its icon in UDK
 
 
 @dataclass
@@ -201,6 +212,28 @@ class Goal:
     enabled: bool = True
     indicator: bool = True
     only_from_direction: bool = False
+
+
+@dataclass
+class Volume:
+    """A box that does something to what's inside."""
+    kind: str                           # the class, such as "TriggerVolume"
+    location: tuple                     # its center
+    rotation: tuple
+    extent: tuple                       # half its size
+    settings: list = field(default_factory=list)        # as in KismetNode
+    channel: str = None                 # a value of ERBCollisionChannel, if it isn't the usual one
+
+
+# Every bOverride_ in PostProcessSettings that is on by default, and the others that Volume.settings may use
+POST_PROCESS_SWITCHES = (
+    "EnableBloom", "EnableDOF", "EnableMotionBlur", "EnableSceneEffect", "AllowAmbientOcclusion",
+    "OverrideRimShaderColor", "Bloom_Scale", "Bloom_Threshold", "Bloom_Tint", "Bloom_ScreenBlendThreshold",
+    "Bloom_InterpolationDuration", "DOF_FalloffExponent", "DOF_BlurKernelSize", "DOF_BlurBloomKernelSize",
+    "DOF_MaxNearBlurAmount", "DOF_MaxFarBlurAmount", "DOF_FocusType", "DOF_FocusInnerRadius",
+    "DOF_FocusDistance", "DOF_FocusPosition", "DOF_InterpolationDuration", "Scene_Desaturation",
+    "Scene_HighLights", "Scene_MidTones", "Scene_Shadows", "Scene_InterpolationDuration", "RimShader_Color",
+    "RimShader_InterpolationDuration", "Scene_Colorize", "Scene_ImageGrainScale")
 
 
 @dataclass
@@ -291,6 +324,7 @@ class Map:
     goals: list = field(default_factory=list)
     boosts: list = field(default_factory=list)
     world: WorldSettings = field(default_factory=WorldSettings)
+    volumes: list = field(default_factory=list)
     kismet: list = field(default_factory=list)          # KismetNodes, whose settings may refer to the objects above
 
 
@@ -581,7 +615,7 @@ _RAW_TRIANGLE = np.dtype([
     ("override_basis", "<i4"), ("explicit_normals", "<i4")])
 
 
-def _static_mesh(mesh, guid):
+def _static_mesh(mesh, guid, body=0):
     """Native data of a StaticMesh, and where in it the bulk data header is."""
     positions, triangles = mesh.positions.astype("<f4"), mesh.triangles
     count, uvs = len(positions), mesh.uvs[:MAX_UV_CHANNELS]
@@ -603,7 +637,7 @@ def _static_mesh(mesh, guid):
 
     out = [
         pack("<7f", *center, *((high - low) / 2), radius),
-        pack("<i", 0),                                                  # body setup: none, collide per triangle
+        pack("<i", body),                                               # none if it collides per triangle
         pack("<6f", *low, *high), _bulk_array(6, nodes.tobytes()), _bulk_array(8, tree.tobytes()),
         pack("<i", 18), bytes(16),                                      # version, unused
         pack("<i", 1)]                                                  # one level of detail
@@ -712,6 +746,60 @@ def _box_collision(p, extent):
     return p.struct("BrushAggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, shape)])
 
 
+def _distinct(directions, signed):
+    """Without those that are the same, or opposite if not `signed`."""
+    kept = np.empty((0, 3))
+    for direction in directions:
+        along = kept @ direction
+        if not np.any((along if signed else np.abs(along)) > 1 - 1e-5):
+            kept = np.vstack([kept, direction])
+    return kept
+
+
+def _convex_shape(p, vertices, triangles):
+    """An element of ConvexElems. `triangles` may face either way."""
+    vertices = np.asarray(vertices, np.float64)
+    a, b, c = (vertices[triangles[:, k]] for k in range(3))
+    normals = np.cross(b - a, c - a)
+    size = np.linalg.norm(normals, axis=1)
+    inwards = np.einsum("ij,ij->i", normals, a - vertices.mean(axis=0)) < 0
+    triangles = np.where(inwards[:, None], triangles, triangles[:, ::-1])       # UDK has them face inwards
+    normals = np.where(inwards[:, None], -normals, normals) / np.maximum(size, 1e-12)[:, None]
+    solid = size > 1e-3
+    faces = _distinct(normals[solid], signed=True)
+
+    sides = {}                                                  # {edge: the normals beside it}
+    for triangle, normal in zip(triangles[solid], normals[solid]):
+        for k in range(3):
+            sides.setdefault(tuple(sorted((triangle[k], triangle[k - 1]))), []).append(normal)
+    edges = np.array([vertices[one] - vertices[other] for (one, other), beside in sides.items()
+                      if len(beside) != 2 or beside[0] @ beside[1] < 1 - 1e-5])
+    edges /= np.linalg.norm(edges, axis=1)[:, None]
+
+    # Planes are stored W first. Here they hold the vertices' coordinates, 4 vertices at a time.
+    padded = np.vstack([vertices, np.repeat(vertices[-1:], -len(vertices) % 4, axis=0)])
+    grouped = padded.reshape(-1, 4, 3).transpose(0, 2, 1)[:, :, [3, 0, 1, 2]].reshape(-1, 4)
+    planes = np.column_stack([(vertices @ faces.T).max(axis=0), faces])
+    floats = lambda name, values: p.array(name, len(values), np.asarray(values, "<f4").tobytes())
+    return b"".join([
+        floats("VertexData", vertices), floats("PermutedVertexData", grouped),
+        p.array("FaceTriData", triangles.size, triangles.astype("<i4").tobytes()),
+        floats("EdgeDirections", _distinct(edges, signed=False)),
+        floats("FaceNormalDirections", _distinct(faces, signed=False)), floats("FacePlaneData", planes),
+        p.struct("ElemBox", "Box", pack("<6fB", *vertices.min(axis=0), *vertices.max(axis=0), 1)), p.name("None")])
+
+
+def _body_setup(p, mesh, mesh_ref):
+    """The simple collision of a mesh, for what can't collide per triangle."""
+    ref = p.export(p.class_("Engine", "RB_BodySetup"), mesh_ref, "RB_BodySetup_0", INNER)
+    heavy = [p.bool("bEnableContinuousCollisionDetection", True), p.float("MassScale", 5000.0)] if mesh.heavy else []
+    p.fill_object(ref, [
+        *heavy, p.int("PreCachedPhysDataVersion", PHYSX_DATA_VERSION),
+        p.struct("AggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, _convex_shape(p, *mesh.hull))])],
+        pack("<i", 0))                                          # cooked PhysX data: none
+    return ref
+
+
 def _points(p, level, points):
     actors = []
     for i, point in enumerate(points):
@@ -719,6 +807,39 @@ def _points(p, level, points):
         p.fill_actor(actors[-1], [p.vector("Location", point.location), p.rotator("Rotation", point.rotation),
                                   p.name_("Tag", "PointInSpace_TA")])
     return actors
+
+
+def _brush(p, volume, i, component, extent, *settings):
+    """Fill the BrushComponent of a volume, and make its Model, a box. Returns the Model."""
+    model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
+    polys = p.export(p.class_("Engine", "Polys"), model, f"Polys_{i}", INNER)
+    native, polygons = _box_model(model, polys, extent, p.new_guid())
+    p.fill_object(model, native=native)
+    p.fill_object(polys, native=polygons(p.name("None")))
+    p.fill_component(component, [p.object("Brush", model), _box_collision(p, extent),
+                                 p.object("ReplacementPrimitive", 0), *settings], pack("<i", 0))
+    return model
+
+
+def _volumes(p, level, volumes, first):
+    """Reserve the volumes. Returns their references, and a function that fills them, for when `refer` knows
+    everything that their settings refer to. `first`: the number of brushes so far."""
+    package = lambda volume: "tagame" if volume.kind.endswith("_TA") else "Engine"
+    refs = [p.export(p.class_(package(volume), volume.kind), level, f"{volume.kind}_{i}", ACTOR)
+            for i, volume in enumerate(volumes)]
+
+    def fill(refer):
+        for i, (volume, ref) in enumerate(zip(volumes, refs), first):
+            component = p.export(p.class_("Engine", "BrushComponent"), ref, f"BrushComponent_{i}", INNER,
+                                 p.default(package(volume), volume.kind, "BrushComponent", "BrushComponent0"))
+            channel = [p.enum("RBChannel", "ERBCollisionChannel", volume.channel)] if volume.channel else []
+            model = _brush(p, ref, i, component, volume.extent, *channel)
+            p.fill_actor(ref, [
+                *(p.setting(*setting, refer) for setting in volume.settings), p.object("Brush", model),
+                p.object("BrushComponent", component), p.vector("Location", volume.location),
+                p.rotator("Rotation", volume.rotation), p.name_("Tag", volume.kind),
+                p.object("CollisionComponent", component)])
+    return refs, fill
 
 
 def _goals(p, level, goals, points):
@@ -730,8 +851,7 @@ def _goals(p, level, goals, points):
                             p.default("tagame", "GoalVolume_TA", "Goal_TA", "DefaultGoal", "tagame"))
         component = p.export(p.class_("Engine", "BrushComponent"), volume, f"BrushComponent_{i}", INNER,
                              p.default("tagame", "GoalVolume_TA", "BrushComponent", "BrushComponent0"))
-        model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
-        polys = p.export(p.class_("Engine", "Polys"), model, f"Polys_{i}", INNER)
+        model = _brush(p, volume, i, component, goal.extent)
 
         p.fill_actor(volume, [
             p.object("Goal", settings), p.object("Brush", model), p.object("BrushComponent", component),
@@ -744,11 +864,6 @@ def _goals(p, level, goals, points):
             p.bool("bNoGoalIndicator", not goal.indicator),
             p.bool("bOnlyGoalsFromDirection", goal.only_from_direction), p.bool("bEnabled", goal.enabled),
             p.object("GoalDirection", points[id(goal.direction)]), p.int("PointsToAward", goal.points)])
-        native, polygons = _box_model(model, polys, goal.extent, p.new_guid())
-        p.fill_object(model, native=native)
-        p.fill_object(polys, native=polygons(p.name("None")))
-        p.fill_component(component, [p.object("Brush", model), _box_collision(p, goal.extent),
-                                     p.object("ReplacementPrimitive", 0)], pack("<i", 0))
         actors.append(volume)
     return actors
 
@@ -800,6 +915,115 @@ def _boosts(p, level, boosts, materials):
             p.lighting_channels("Static", "Dynamic")], pack("<i", 0))
         actors += [pickup, effects, base]
     return actors
+
+
+# The package of each kind of MeshActor
+_MESH_ACTORS = {"StaticMeshActor": "Engine", "InterpActor": "Engine", "KActor": "Engine", "CarDemoActor_TA": "tagame",
+                "BreakOutActor_Platform_TA": "tagame"}
+STICKY, HEAVY = "Sticky", "Heavy"       # what a physical material can be
+
+
+def _mesh_actors(p, level, actors, materials):
+    """Meshes and what's placed with them. Returns the actors' references."""
+    stored, surfaces = {}, {}
+
+    def store(mesh):
+        """Each mesh once, however often it's placed."""
+        if id(mesh) not in stored:
+            ref = stored[id(mesh)] = p.export(p.class_("Engine", "StaticMesh"), 0, mesh.name, ASSET)
+            body = _body_setup(p, mesh, ref) if mesh.hull else 0
+            native, bulk_at = _static_mesh(mesh, p.new_guid(), body)
+            # With simple collision but no shape for it, nothing collides
+            p.fill_object(ref, [p.object("BodySetup", body)] if body else [p.bool(name, False) for name in (
+                "UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision") if mesh.solid],
+                native, [bulk_at])
+        return stored[id(mesh)]
+
+    def surface(*traits):
+        """A physical material. What makes walls drivable is a second object inside it."""
+        if traits not in surfaces:
+            name = STICKY_WALLS if traits == (STICKY,) else "KActor_" + "_".join(traits)
+            ref = surfaces[traits] = p.export(p.class_("Engine", "PhysicalMaterial"), 0, name, ASSET)
+            wheels = p.export(p.class_("tagame", "PhysicalMaterialProperty_TA"), ref,
+                              "PhysicalMaterialProperty_TA_0", ASSET)
+            weight = [p.float("Friction", 0.1), *(p.float(n, 1e11) for n in (
+                "Density", "AngularDamping", "LinearDamping"))] if HEAVY in traits else []
+            p.fill_object(ref, [*weight, p.object("PhysicalMaterialProperty", wheels)])
+            p.fill_object(wheels, [p.bool("bStickyWheels", STICKY in traits)])
+        return surfaces[traits]
+
+    refs = [p.export(p.class_(_MESH_ACTORS[placed.kind], placed.kind), level, f"{placed.kind}_{i}", ACTOR)
+            for i, placed in enumerate(actors)]
+    by_id = {id(placed): ref for placed, ref in zip(actors, refs)}
+
+    for i, (placed, ref) in enumerate(zip(actors, refs)):
+        kind = placed.kind
+        is_static, is_kactor, is_tile = (kind == name for name in (
+            "StaticMeshActor", "KActor", "BreakOutActor_Platform_TA"))
+        component = p.export(p.class_("Engine", "StaticMeshComponent"), ref, f"StaticMeshComponent_{i}", INNER,
+                             p.default(_MESH_ACTORS[kind], kind, "StaticMeshComponent", "StaticMeshComponent0"))
+        light = []
+        if is_kactor or is_tile:
+            environment = p.export(
+                p.class_("Engine", "DynamicLightEnvironmentComponent"), ref, f"DynamicLightEnvironmentComponent_{i}",
+                INNER, p.default("Engine", "KActor", "DynamicLightEnvironmentComponent", "MyLightEnvironment")
+                if is_kactor else 0)
+            p.fill_component(environment, [p.bool("bCastShadows" if is_kactor else "bEnabled", False)])
+            light = [p.object("LightEnvironment", environment)]
+
+        # The actor
+        props = []
+        if is_kactor:
+            # So slow and heavy that only Kismet moves it
+            props += [p.bool("bWakeOnLevelStart", True), p.bool("bLimitMaxPhysicsVelocity", True),
+                      p.float("MaxPhysicsVelocity", 0.001)]
+        if is_tile:
+            collision, empty = (store(mesh) for mesh in placed.pieces)
+            props += [
+                p.bool("bHalfSize", False), p.int("TeamIndex", placed.team), p.int("MaxDamage", placed.max_damage),
+                p.object("FXArchetype", p.asset("ShatterShot_VFX.breakout_fx.archetypes", (
+                    "tagame", "FXActor_BreakoutPlatform_TA", "BreakOut_Tile"))),
+                p.objects("Neighbors", [by_id[id(other)] for other in placed.neighbors]),
+                p.object("ConnectedCollisionMesh", collision), p.object("ConnectedCollisionMesh_HalfSize", empty),
+                p.object("DisconnectedCollisionMesh", empty), p.object("DisconnectedCollisionMesh_HalfSize", empty)]
+        props += [p.object("StaticMeshComponent", component), *light, p.vector("Location", placed.location)]
+        if any(placed.rotation):
+            props.append(p.rotator("Rotation", placed.rotation))
+        if any(abs(s - 1) > 1e-6 for s in placed.scale):
+            props.append(p.vector("DrawScale3D", placed.scale))
+        if is_kactor:
+            props += [p.bool("bCollideComplex", True), p.bool("bBlockActors", False)]
+        p.fill_actor(ref, [*props, p.name_("Tag", kind), p.object("CollisionComponent", component)])
+
+        # Its mesh
+        look = [materials[id(material)] for material in placed.materials]
+        props = [p.object("StaticMesh", store(placed.mesh)), p.int("VertexPositionVersionNumber", 3),
+                 *([p.objects("Materials", look)] if any(look) else []), p.object("ReplacementPrimitive", 0), *light]
+        if is_static:
+            # Always written, because placed meshes ignore cars and the ball unless told otherwise
+            props += [p.bool("bAcceptsDynamicDecals", placed.ball_indicator),
+                      p.bool("BlockRigidBody", placed.block_rigid_body),
+                      p.bool("bDisableAllRigidBody", placed.disable_all_rigid_body)]
+        if is_kactor:
+            props += [p.bool("BlockActors", False), p.struct(
+                "RBCollideWithChannels", "RBCollisionChannelContainer", [p.bool(name, on) for name, on in (
+                    ("Default", False), ("Vehicle", True), ("GameplayPhysics", False),
+                    ("EffectPhysics", False), ("Ball", True), ("BlockingVolume", False))])]
+        if is_tile:
+            props.append(p.bool("bUsePrecomputedShadows", True))
+        if is_kactor or is_tile:
+            props += [p.bool(name, False) for name in (
+                "BlockZeroExtent", "CastShadow", "bCastDynamicShadow", "bCastStaticShadow")]
+        channel = "RBCC_Vehicle" if is_kactor else "RBCC_BallBlocker" if is_tile else placed.channel
+        if channel != "RBCC_Default":
+            props.append(p.enum("RBChannel", "ERBCollisionChannel", channel))
+        if placed.hidden:
+            props.append(p.bool("HiddenGame", True))
+        if traits := [STICKY] * placed.sticky + [HEAVY] * is_kactor:
+            props.append(p.object("PhysMaterialOverride", surface(*traits)))
+        channels = ["Static"] if is_static else ["Static", "Dynamic"] if kind == "CarDemoActor_TA" else ["Dynamic"]
+        p.fill_component(component, [*props, p.lighting_channels(*channels)], pack("<i", 0))
+    return refs
 
 
 def _texture(p, texture):
@@ -1028,8 +1252,9 @@ def write_map(m):
         actor = p.export(engine(light.kind), level, f"{light.kind}_{i}", ACTOR)
         component = p.export(engine(kind), actor, f"{kind}_{i}", INNER,
                              p.default("Engine", light.kind, kind, f"{kind}0"))
+        size = [p.float("DrawScale", light.icon_scale)] if light.icon_scale != 1 else []
         p.fill_actor(actor, [p.object("LightComponent", component), p.vector("Location", light.location),
-                             p.rotator("Rotation", light.rotation), p.name_("Tag", light.kind)])
+                             p.rotator("Rotation", light.rotation), *size, p.name_("Tag", light.kind)])
         props = [p.guid("LightGuid"), p.guid("LightmapGuid"), p.float("Brightness", light.brightness),
                  p.struct("LightColor", "Color", bytes([*reversed(light.color), 0])),     # B, G, R, A
                  p.bool("CastShadows", light.shadows),
@@ -1054,53 +1279,14 @@ def write_map(m):
         p.fill_component(component, props)
         lights.append(actor)
 
-    # What makes walls drivable: a physical material whose settings are a second object inside it
-    sticky = 0
-    if any(placed.sticky for placed in m.actors):
-        sticky = p.export(engine("PhysicalMaterial"), 0, STICKY_WALLS, ASSET)
-        wheels = p.export(game("PhysicalMaterialProperty_TA"), sticky, "PhysicalMaterialProperty_TA_0", ASSET)
-        p.fill_object(sticky, [p.object("PhysicalMaterialProperty", wheels)])
-        p.fill_object(wheels, [p.bool("bStickyWheels", True)])
-
     materials = _materials(p, [material for placed in m.actors for material in placed.materials]
                            + [boost.material for boost in m.boosts])
 
-    # Meshes, each stored once however often it's placed
-    mesh_refs, mesh_actors = {}, []
-    collision = [p.bool(n, False) for n in
-                 ("UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision")]
-    for i, placed in enumerate(m.actors):
-        if id(placed.mesh) not in mesh_refs:
-            ref = mesh_refs[id(placed.mesh)] = p.export(engine("StaticMesh"), 0, placed.mesh.name, ASSET)
-            native, bulk_at = _static_mesh(placed.mesh, p.new_guid())
-            p.fill_object(ref, collision, native, [bulk_at])
-        actor = p.export(engine("StaticMeshActor"), level, f"StaticMeshActor_{i}", ACTOR)
-        component = p.export(engine("StaticMeshComponent"), actor, f"StaticMeshComponent_{i}", INNER,
-                             p.default("Engine", "StaticMeshActor", "StaticMeshComponent", "StaticMeshComponent0"))
-        props = [p.object("StaticMeshComponent", component), p.vector("Location", placed.location)]
-        if any(placed.rotation):
-            props.append(p.rotator("Rotation", placed.rotation))
-        if any(abs(s - 1) > 1e-6 for s in placed.scale):
-            props.append(p.vector("DrawScale3D", placed.scale))
-        p.fill_actor(actor, [*props, p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
-        surface = [p.object("PhysMaterialOverride", sticky)] if placed.sticky else []
-        look = [materials[id(material)] for material in placed.materials]
-        look = [p.objects("Materials", look)] if any(look) else []
-        channel = []
-        if placed.channel != "RBCC_Default":
-            channel = [p.enum("RBChannel", "ERBCollisionChannel", placed.channel)]
-        p.fill_component(component, [
-            p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3), *look,
-            p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", placed.ball_indicator),
-            # Always written, because placed meshes ignore cars and the ball unless told otherwise
-            p.bool("BlockRigidBody", placed.block_rigid_body),
-            p.bool("bDisableAllRigidBody", placed.disable_all_rigid_body), *channel,
-            channels("Static"), *surface], pack("<i", 0))
-        mesh_actors.append(actor)
-
+    mesh_actors = _mesh_actors(p, level, m.actors, materials)
     points = _points(p, level, m.points)
     goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
     boosts = _boosts(p, level, m.boosts, materials)
+    volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals))
 
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
@@ -1116,16 +1302,19 @@ def write_map(m):
     # Kismet comes last, because it refers to all of the above
     placed = {id(item): ref for items, refs in (
         (m.spawns, spawns), ([m.pylon], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
-        (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3])) for item, ref in zip(items, refs)}
+        (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes))
+        for item, ref in zip(items, refs)}
 
     def refer(value):
         if isinstance(value, Reference):
             path, _, object_name = value.path.rpartition(".")
             return p.asset(path, (value.package, value.kind, object_name))
         return placed[id(value)] if value else 0
+    fill_volumes(refer)
     nodes = _kismet(p, sequence, m.kismet, {}, refer, {})
     p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
-    actors = [info, brush, *spawns, pylon, *points, *goals, *boosts, *lights, *mesh_actors]     # 2 fixed places
+    actors = [info, brush, *spawns, pylon, *points, *goals, *volumes, *boosts, *lights,
+              *mesh_actors]                                             # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL
