@@ -15,7 +15,7 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
 from . import udk_writer as udk
-from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, TYPE_KEY
+from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, TYPE_KEY
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
@@ -188,20 +188,30 @@ def _facing(turn):
     return _rotator(_mirror(turn @ Vector((1, 0, 0))), _mirror(turn @ Vector((0, 0, 1))))
 
 
-def _goal(obj, matrix, scale):
-    """The object's bounding box. Its front, towards its own -Y, is where the ball comes in."""
+def _point(location, turn, scale):
+    """Looks towards the object's own -Y, as goals and player spawns do."""
+    return udk.Point(tuple(_mirror(location) * scale),
+                     _rotator(_mirror(turn @ Vector((0, -1, 0))), _mirror(turn @ Vector((0, 0, 1)))))
+
+
+def _goal(obj, matrix, scale, orientation, direction):
+    """The object's bounding box. Its front, towards its own -Y, is where the ball comes in.
+
+    For each point that is None, it gets one in the middle of that side. Returns the goal and the new points."""
     corners = [Vector(corner) for corner in obj.bound_box]
     low, high = (Vector(pick(c[k] for c in corners) for k in range(3)) for pick in (min, max))
     turn, size = matrix.to_3x3(), matrix.to_scale()
-    into = _mirror(turn @ Vector((0, 1, 0))).normalized()
     mouth = matrix @ Vector(((low.x + high.x) / 2, low.y, high.z * MOUTH_HEIGHT))
+    mouth += turn.col[1].normalized() * MOUTH_INSET / scale
+    made = [] if orientation and direction else [_point(mouth, turn, scale)]
     settings = obj.original.rlmm
-    return udk.Goal(
+    goal = udk.Goal(
         tuple(_mirror(matrix @ ((low + high) / 2)) * scale), _facing(turn),
         tuple(abs(s) * (b - a) / 2 * scale for s, a, b in zip(size, low, high)),
-        tuple(_mirror(mouth) * scale + into * MOUTH_INSET), _rotator(-into, _mirror(turn @ Vector((0, 0, 1)))),
+        orientation or made[0], direction or made[0],
         settings.team_num, settings.points_to_award, settings.goal_enabled, not settings.no_goal_indicator,
         settings.only_goals_from_direction)
+    return goal, made
 
 
 def _boost(obj, marker, matrix, scale):
@@ -221,9 +231,11 @@ def scene_to_map(context, name):
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, warnings = [], [], [], [], [], [], []
+    points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
 
-    for instance in context.evaluated_depsgraph_get().object_instances:
+    depsgraph = context.evaluated_depsgraph_get()
+    for instance in depsgraph.object_instances:
         obj, matrix = instance.object, instance.matrix_world.copy()
         if not instance.show_self:
             continue
@@ -231,6 +243,7 @@ def scene_to_map(context, name):
         location = _mirror(matrix.translation) * scale
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
+        source = instance.parent.original if instance.is_instance else None
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
                 tuple(location + Vector((0, 0, SPAWN_HEIGHT))),
@@ -240,6 +253,8 @@ def scene_to_map(context, name):
             pylons.append(udk.Pylon(tuple(location + Vector((0, 0, PYLON_HEIGHT))),
                                     tuple(v * scale for v in settings.field_size),
                                     tuple(v * scale for v in settings.field_extent)))
+        elif marker == POINT_IN_SPACE:
+            points[source, obj.original] = _point(matrix.translation, turn, scale)
         elif marker in (GOAL, *BOOSTS):
             if min(abs(s) for s in matrix.to_scale()) < 1e-6:
                 warnings.append(f"{obj.name}: scaled to nothing, skipped")
@@ -247,7 +262,7 @@ def scene_to_map(context, name):
             if _sheared(turn):
                 warnings.append(f"{obj.name}: can't be slanted, exported straight")
             if marker == GOAL:
-                goals.append(_goal(obj, matrix, scale))
+                goal_objects.append((obj.original, matrix, source))         # until all points are known
             else:
                 boosts.append(_boost(obj, marker, matrix, scale))
         elif obj.type == 'LIGHT':
@@ -276,6 +291,20 @@ def scene_to_map(context, name):
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
             actors += [udk.MeshActor(mesh, *placing, sticky=settings.sticky_wheels) for mesh in meshes]
 
+    made_points, used = [], {}
+    for obj, matrix, source in goal_objects:
+        chosen = []
+        for target in (obj.rlmm.goal_orientation, obj.rlmm.goal_direction):
+            point = target and (points.get((source, target)) or points.get((None, target)))
+            if target and not point:
+                warnings.append(f"{obj.name}: its {target.name} is hidden or deleted, used the middle of the opening")
+            if point and used.setdefault(id(point), obj) != obj:
+                warnings.append(f"{obj.name}: shares its {target.name} with {used[id(point)].name}")
+            chosen.append(point)
+        goal, made = _goal(obj.evaluated_get(depsgraph), matrix, scale, *chosen)
+        goals.append(goal)
+        made_points += made
+
     if len(pylons) != 1:
         raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
     if not spawns:
@@ -285,7 +314,8 @@ def scene_to_map(context, name):
     if not lights:
         warnings.append("There are no lights, the map will be dark")
     world = context.scene.rlmm
-    return udk.Map(name, pylons[0], spawns, actors, lights, goals, boosts, udk.WorldSettings(
+    all_points = [*points.values(), *made_points]
+    return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
         world.kill_z * scale, world.soft_kill * scale)), warnings
 
@@ -307,7 +337,7 @@ class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
         except (ExportError, OSError) as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
-        for warning in warnings:
+        for warning in dict.fromkeys(warnings):                 # each once
             self.report({'WARNING'}, warning)
         self.report({'INFO'}, f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights, "
                               f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals and "

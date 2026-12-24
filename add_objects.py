@@ -20,12 +20,14 @@ TYPE_KEY = "rlmm_type"          # the custom property that says what an object i
 PLAYER_SPAWN = "PLAYER_SPAWN"
 PYLON = "PYLON"
 GOAL = "GOAL"
+POINT_IN_SPACE = "POINT_IN_SPACE"
 BOOST_PAD = "BOOST_PAD"
 BOOST_PILL = "BOOST_PILL"
 
 # The goals of a standard map: wider and deeper than what you see, and reaching below the floor, because
 # a ball has to be completely inside to count. The origin is on the ground, in the middle of the opening.
 GOAL_BOX = (-10.15, 0.0, -2.26), (10.15, 11.22, 7.06)
+GOAL_POINT = 0.0, 0.05, 3.2     # where its Point In Space goes
 
 
 def _asset_mesh(asset):
@@ -54,6 +56,14 @@ def _goal_mesh():
     return mesh
 
 
+def _mark(obj, marker_type, wireframe):
+    obj[TYPE_KEY] = marker_type
+    if wireframe:
+        obj.display_type = 'WIRE'
+        obj.show_all_edges = True
+        obj.hide_render = True
+
+
 class _AddMarker(AddObjectHelper):
     """Adds a stand-in for something the exporter turns into a game object."""
     bl_options = {'REGISTER', 'UNDO'}
@@ -69,12 +79,12 @@ class _AddMarker(AddObjectHelper):
 
     def execute(self, context):
         obj = object_data_add(context, self.mesh(), operator=self, name=self.bl_label)
-        if self.wireframe:
-            obj.display_type = 'WIRE'
-            obj.show_all_edges = True
-            obj.hide_render = True
-        obj[TYPE_KEY] = self.marker_type
+        _mark(obj, self.marker_type, self.wireframe)
+        self.finish(obj)
         return {'FINISHED'}
+
+    def finish(self, obj):
+        """Whatever else a new object of this kind needs."""
 
 
 class RLMM_OT_add_player_spawn(_AddMarker, bpy.types.Operator):
@@ -92,13 +102,33 @@ class RLMM_OT_add_pylon(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
-    """Add a goal. The ball comes in through the side with the origin, which faces -Y"""
+    """Add a goal, with a Point In Space in its opening. The opening is the side with the origin, which faces -Y"""
     bl_idname = "rlmm.add_goal"
     bl_label = "Goal"
     marker_type = GOAL
 
     def mesh(self):
         return _goal_mesh()
+
+    def finish(self, obj):
+        point = bpy.data.objects.new("Point In Space", _asset_mesh("Point In Space"))
+        _mark(point, POINT_IN_SPACE, True)
+        point.show_axis = True
+        point.parent = obj
+        point.location = GOAL_POINT
+        for collection in obj.users_collection:
+            collection.objects.link(point)
+        obj.rlmm.goal_orientation = obj.rlmm.goal_direction = point
+
+
+class RLMM_OT_add_point_in_space(_AddMarker, bpy.types.Operator):
+    """Add a point that other objects can refer to, such as goals. It looks towards its own -Y"""
+    bl_idname = "rlmm.add_point_in_space"
+    bl_label = "Point In Space"
+    marker_type = POINT_IN_SPACE
+
+    def finish(self, obj):
+        obj.show_axis = True            # the mesh looks the same from all sides, but its direction counts
 
 
 class RLMM_OT_add_boost_pad(_AddMarker, bpy.types.Operator):
@@ -125,6 +155,7 @@ class RLMM_MT_add(bpy.types.Menu):
         self.layout.operator(RLMM_OT_add_player_spawn.bl_idname, icon='USER')
         self.layout.operator(RLMM_OT_add_pylon.bl_idname, icon='EMPTY_AXIS')
         self.layout.operator(RLMM_OT_add_goal.bl_idname, icon='CUBE')
+        self.layout.operator(RLMM_OT_add_point_in_space.bl_idname, icon='EMPTY_ARROWS')
         self.layout.operator(RLMM_OT_add_boost_pad.bl_idname, icon='MESH_CYLINDER')
         self.layout.operator(RLMM_OT_add_boost_pill.bl_idname, icon='MESH_CAPSULE')
 
@@ -134,8 +165,8 @@ def _draw_menu(self, context):
     self.layout.menu(RLMM_MT_add.bl_idname, icon_value=icons.logo())
 
 
-_classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_boost_pad,
-            RLMM_OT_add_boost_pill, RLMM_MT_add)
+_classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_point_in_space,
+            RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill, RLMM_MT_add)
 
 
 def register():

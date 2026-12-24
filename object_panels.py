@@ -19,6 +19,8 @@ def _draw_pylon(layout, settings):
 
 
 def _draw_goal(layout, settings):
+    layout.prop(settings, "goal_orientation")
+    layout.prop(settings, "goal_direction")
     layout.prop(settings, "team_num")
     layout.prop(settings, "points_to_award")
     layout.prop(settings, "goal_enabled")
@@ -49,8 +51,8 @@ _MARKER_SECTIONS = {
 def _sections(obj):
     """(title, draw function) of each section that applies to the object."""
     marker = obj.get(TYPE_KEY)
-    if marker in _MARKER_SECTIONS:
-        return [_MARKER_SECTIONS[marker]]
+    if marker:
+        return [_MARKER_SECTIONS[marker]] if marker in _MARKER_SECTIONS else []
     if obj.type in MESH_TYPES:
         return [("Physical Material", _draw_physical_material)]
     return []

@@ -7,6 +7,12 @@ import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty)
 
+from .add_objects import POINT_IN_SPACE, TYPE_KEY
+
+
+def _is_point(self, obj):
+    return obj.get(TYPE_KEY) == POINT_IN_SPACE
+
 
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
     scene_shadows: FloatVectorProperty(
@@ -49,6 +55,14 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Field Extent", description="The pylon's FieldExtent setting",
         subtype='XYZ_LENGTH', unit='LENGTH', size=3, min=0.0, default=(200.0, 200.0, 2.0))
     # Goals
+    goal_orientation: PointerProperty(
+        name="Goal Orientation", description="A Point In Space in the opening that looks onto the field. "
+                                             "If empty, the exporter makes one",
+        type=bpy.types.Object, poll=_is_point)
+    goal_direction: PointerProperty(
+        name="Goal Direction", description="A Point In Space, normally the same as for Goal Orientation. "
+                                           "If empty, the exporter makes one",
+        type=bpy.types.Object, poll=_is_point)
     team_num: IntProperty(
         name="Team Num", description="The team whose goal this is. In standard maps, team 0 has the goal at +Y in "
                                      "Blender and team 1 the one at -Y",

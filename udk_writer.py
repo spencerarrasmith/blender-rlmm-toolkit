@@ -83,12 +83,19 @@ class Pylon:
 
 
 @dataclass
+class Point:
+    """A place and a direction that other objects can refer to."""
+    location: tuple
+    rotation: tuple
+
+
+@dataclass
 class Goal:
     location: tuple                     # center of the box a ball has to be in to score
     rotation: tuple
     extent: tuple                       # half its size
-    mouth: tuple                        # a point in the opening
-    mouth_rotation: tuple               # looks out of the goal, onto the field
+    orientation: Point                  # in the opening, looking onto the field. Has to be in Map.points
+    direction: Point                    # normally the same
     team: int = 0
     points: int = 1
     enabled: bool = True
@@ -124,6 +131,7 @@ class Map:
     spawns: list                        # at least one
     actors: list = field(default_factory=list)
     lights: list = field(default_factory=list)
+    points: list = field(default_factory=list)
     goals: list = field(default_factory=list)
     boosts: list = field(default_factory=list)
     world: WorldSettings = field(default_factory=WorldSettings)
@@ -499,8 +507,17 @@ def _box_collision(p, extent):
     return p.struct("BrushAggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, shape)])
 
 
-def _goals(p, level, goals):
-    """A goal is a volume, with settings that point to the spot where a ball enters."""
+def _points(p, level, points):
+    actors = []
+    for i, point in enumerate(points):
+        actors.append(p.export(p.class_("tagame", "PointInSpace_TA"), level, f"PointInSpace_TA_{i}", ACTOR))
+        p.fill_actor(actors[-1], [p.vector("Location", point.location), p.rotator("Rotation", point.rotation),
+                                  p.name_("Tag", "PointInSpace_TA")])
+    return actors
+
+
+def _goals(p, level, goals, points):
+    """A goal is a volume, with settings that refer to points. `points`: the reference for each Point, by id."""
     actors = []
     for i, goal in enumerate(goals):
         volume = p.export(p.class_("tagame", "GoalVolume_TA"), level, f"GoalVolume_TA_{i}", ACTOR)
@@ -510,27 +527,24 @@ def _goals(p, level, goals):
                              p.default("tagame", "GoalVolume_TA", "BrushComponent", "BrushComponent0"))
         model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
         polys = p.export(p.class_("Engine", "Polys"), model, f"Polys_{i}", INNER)
-        mouth = p.export(p.class_("tagame", "PointInSpace_TA"), level, f"PointInSpace_TA_{i}", ACTOR)
 
         p.fill_actor(volume, [
             p.object("Goal", settings), p.object("Brush", model), p.object("BrushComponent", component),
             p.vector("Location", goal.location), p.rotator("Rotation", goal.rotation),
             p.name_("Tag", "GoalVolume_TA"), p.object("CollisionComponent", component)])
         p.fill_component(settings, [
-            p.object("GoalOrientation", mouth), p.byte("TeamNum", goal.team),
+            p.object("GoalOrientation", points[id(goal.orientation)]), p.byte("TeamNum", goal.team),
             # The game crashes on a goal if it's missing
             p.string("GoalIndicatorArchetype", "GoalIndicator_TA'gameinfo_soccar_SF.archetypes.Misc.GoalIndicator'"),
             p.bool("bNoGoalIndicator", not goal.indicator),
             p.bool("bOnlyGoalsFromDirection", goal.only_from_direction), p.bool("bEnabled", goal.enabled),
-            p.object("GoalDirection", mouth), p.int("PointsToAward", goal.points)])
+            p.object("GoalDirection", points[id(goal.direction)]), p.int("PointsToAward", goal.points)])
         native, polygons = _box_model(model, polys, goal.extent, p.new_guid())
         p.fill_object(model, native=native)
         p.fill_object(polys, native=polygons(p.name("None")))
         p.fill_component(component, [p.object("Brush", model), _box_collision(p, goal.extent),
                                      p.object("ReplacementPrimitive", 0)], pack("<i", 0))
-        p.fill_actor(mouth, [p.vector("Location", goal.mouth), p.rotator("Rotation", goal.mouth_rotation),
-                             p.name_("Tag", "PointInSpace_TA")])
-        actors += [volume, mouth]
+        actors.append(volume)
     return actors
 
 
@@ -700,7 +714,9 @@ def write_map(m):
             channels("Static"), *material], pack("<i", 0))
         mesh_actors.append(actor)
 
-    goals, boosts = _goals(p, level, m.goals), _boosts(p, level, m.boosts)
+    points = _points(p, level, m.points)
+    goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
+    boosts = _boosts(p, level, m.boosts)
 
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
@@ -713,7 +729,7 @@ def write_map(m):
         p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     p.fill_object(sequence)
-    actors = [info, brush, *spawns, pylon, *goals, *boosts, *lights, *mesh_actors]     # the first two have fixed places
+    actors = [info, brush, *spawns, pylon, *points, *goals, *boosts, *lights, *mesh_actors]     # 2 fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL
