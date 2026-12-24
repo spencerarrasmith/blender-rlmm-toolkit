@@ -65,6 +65,7 @@ class Light:
     radius: float = 1024.0              # point and spot
     inner_angle: float = 0.0            # spot, degrees from the axis
     outer_angle: float = 44.0
+    specular: float = None              # how much it shows in reflections. None leaves that to the game
 
 
 @dataclass
@@ -672,10 +673,20 @@ def write_map(m):
                  p.struct("LightColor", "Color", bytes([*reversed(light.color), 0])),     # B, G, R, A
                  *(p.bool(n, light.shadows) for n in ("CastShadows", "CastStaticShadows", "CastDynamicShadows")),
                  channels("BSP", "Static", "Dynamic")]
+        if not light.shadows:                                           # moving objects have another kind, too
+            props += [p.bool("bCastCompositeShadow", False), p.bool("bAffectCompositeShadowDirection", False)]
         if light.kind != "DirectionalLight":
             props.append(p.float("Radius", light.radius))
         if light.kind == "SpotLight":
             props += [p.float("InnerConeAngle", light.inner_angle), p.float("OuterConeAngle", light.outer_angle)]
+        if light.specular is not None:                                  # one of a set, as in UDK's template maps
+            shade = 0.342697 if light.shadows else 1.0                  # what shadows are multiplied by
+            props += [
+                p.struct("LightmassSettings", "LightmassDirectionalLightSettings", [p.float("LightSourceAngle", 1.0)]),
+                p.enum("LightAffectsClassification", "ELightAffectsClassification", "LAC_USER_SELECTED"),
+                p.struct("ModShadowColor", "LinearColor", pack("<4f", shade, shade, shade, 1.0)),
+                p.enum("ShadowFilterQuality", "EShadowFilterQuality", "SFQ_Medium"),
+                p.float("ReflectionSpecularBrightness", light.specular)]
         p.fill_component(component, props)
         lights.append(actor)
 

@@ -3,7 +3,7 @@
 import bpy
 
 from . import icons
-from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, TYPE_KEY
+from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, SWAG_LIGHT, TYPE_KEY
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
@@ -36,6 +36,17 @@ def _draw_boost_pill(layout, settings):
     layout.prop(settings, "pill_boost_amount")
 
 
+def _draw_swag_light(layout, settings):
+    sides = [("+X", "x_plus"), ("-X", "x_minus"), ("+Y", "y_plus"), ("-Y", "y_minus")]
+    if settings.uniform_horizontal:
+        sides = [("Horizontal", "x_plus")]          # the exporter uses this one for all four, too
+    layout.prop(settings, "uniform_horizontal")
+    for title, name in [("Down", "down"), ("Up", "up"), *sides]:
+        row = layout.row(heading=title)
+        row.prop(settings, name + "_intensity", text="")
+        row.prop(settings, name + "_color", text="")
+
+
 def _draw_physical_material(layout, settings):
     layout.prop(settings, "sticky_wheels")
 
@@ -45,7 +56,8 @@ _MARKER_SECTIONS = {
     PYLON: ("Pylon", _draw_pylon),
     GOAL: ("Goal", _draw_goal),
     BOOST_PAD: ("Boost Pad", _draw_boost_pad),
-    BOOST_PILL: ("Boost Pill", _draw_boost_pill)}
+    BOOST_PILL: ("Boost Pill", _draw_boost_pill),
+    SWAG_LIGHT: ("SwagLight", _draw_swag_light)}
 
 
 def _sections(obj):

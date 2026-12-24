@@ -23,11 +23,7 @@ GOAL = "GOAL"
 POINT_IN_SPACE = "POINT_IN_SPACE"
 BOOST_PAD = "BOOST_PAD"
 BOOST_PILL = "BOOST_PILL"
-
-# The goals of a standard map: wider and deeper than what you see, and reaching below the floor, because
-# a ball has to be completely inside to count. The origin is on the ground, in the middle of the opening.
-GOAL_BOX = (-10.15, 0.0, -2.26), (10.15, 11.22, 7.06)
-GOAL_POINT = 0.0, 0.05, 3.2     # where its Point In Space goes
+SWAG_LIGHT = "SWAG_LIGHT"
 
 
 def _asset_mesh(asset):
@@ -47,13 +43,49 @@ def _asset_mesh(asset):
 
 
 def _goal_mesh():
-    name = "RLMM_Goal"
+    """The same as Blender's own cube: 2 m, with the origin in the center."""
+    name = "RLMM_GoalCube"
     mesh = bpy.data.meshes.get(name)
     if mesh is None:
         mesh = bpy.data.meshes.new(name)
-        mesh.from_pydata([(x, y, z) for x, y, z in itertools.product(*zip(*GOAL_BOX))], [], [
+        mesh.from_pydata(list(itertools.product((-1, 1), repeat=3)), [], [
             (0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
     return mesh
+
+
+def _swag_light_mesh():
+    """An arrow for each of the six directions."""
+    name = "RLMM_SwagLight"
+    mesh = bpy.data.meshes.get(name)
+    if mesh is None:
+        vertices, edges = [], []
+        for axis, sign in itertools.product(range(3), (-1, 1)):
+            first = len(vertices)
+            for along, side, turned in ((0.15, 0, 0), (0.6, 0, 0), (0.45, 0.08, 0), (0.45, -0.08, 0), (0.45, 0, 0.08),
+                                        (0.45, 0, -0.08)):
+                point = [0.0, 0.0, 0.0]
+                point[axis], point[axis - 1], point[axis - 2] = sign * along, side, turned
+                vertices.append(point)
+            edges += [(first + a, first + b) for a, b in ((0, 1), (1, 2), (1, 3), (1, 4), (1, 5))]
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(vertices, edges, [])
+    return mesh
+
+
+def _attach_to_front(point, goal):
+    """Make the point follow the goal, in the middle of its front, without taking on its size."""
+    constraint = point.constraints.new('CHILD_OF')
+    constraint.target = goal
+    constraint.use_scale_x = constraint.use_scale_y = constraint.use_scale_z = False
+    constraint.set_inverse_pending = False      # or Blender cancels out where the goal is right now
+    # Without the scale, the point would also keep its distance when the goal gets bigger. This is in the
+    # delta location, so the normal one is still free to move the point.
+    driver = point.driver_add("delta_location", 1).driver
+    variable = driver.variables.new()
+    variable.name, variable.type = "size", 'TRANSFORMS'
+    target = variable.targets[0]
+    target.id, target.transform_type, target.transform_space = goal, 'SCALE_Y', 'WORLD_SPACE'
+    driver.expression = "-size"
 
 
 def _mark(obj, marker_type, wireframe):
@@ -102,7 +134,7 @@ class RLMM_OT_add_pylon(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
-    """Add a goal, with a Point In Space in its opening. The opening is the side with the origin, which faces -Y"""
+    """Add a goal, with a Point In Space on its front. The front is where the ball comes in, and faces -Y"""
     bl_idname = "rlmm.add_goal"
     bl_label = "Goal"
     marker_type = GOAL
@@ -114,8 +146,7 @@ class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
         point = bpy.data.objects.new("Point In Space", _asset_mesh("Point In Space"))
         _mark(point, POINT_IN_SPACE, True)
         point.show_axis = True
-        point.parent = obj
-        point.location = GOAL_POINT
+        _attach_to_front(point, obj)
         for collection in obj.users_collection:
             collection.objects.link(point)
         obj.rlmm.goal_orientation = obj.rlmm.goal_direction = point
@@ -147,6 +178,16 @@ class RLMM_OT_add_boost_pill(_AddMarker, bpy.types.Operator):
     wireframe = False
 
 
+class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
+    """Add six suns that light everything from all sides. Only the one from above casts shadows"""
+    bl_idname = "rlmm.add_swag_light"
+    bl_label = "SwagLight"
+    marker_type = SWAG_LIGHT
+
+    def mesh(self):
+        return _swag_light_mesh()
+
+
 class RLMM_MT_add(bpy.types.Menu):
     bl_idname = "RLMM_MT_add"
     bl_label = "Rocket League"
@@ -158,6 +199,11 @@ class RLMM_MT_add(bpy.types.Menu):
         self.layout.operator(RLMM_OT_add_point_in_space.bl_idname, icon='EMPTY_ARROWS')
         self.layout.operator(RLMM_OT_add_boost_pad.bl_idname, icon='MESH_CYLINDER')
         self.layout.operator(RLMM_OT_add_boost_pill.bl_idname, icon='MESH_CAPSULE')
+        _draw_swag_light(self, context)
+
+
+def _draw_swag_light(self, context):
+    self.layout.operator(RLMM_OT_add_swag_light.bl_idname, icon_value=icons.logo())
 
 
 def _draw_menu(self, context):
@@ -166,16 +212,19 @@ def _draw_menu(self, context):
 
 
 _classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_point_in_space,
-            RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill, RLMM_MT_add)
+            RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill,
+            RLMM_OT_add_swag_light, RLMM_MT_add)
 
 
 def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     bpy.types.VIEW3D_MT_add.append(_draw_menu)
+    bpy.types.VIEW3D_MT_light_add.append(_draw_swag_light)
 
 
 def unregister():
+    bpy.types.VIEW3D_MT_light_add.remove(_draw_swag_light)
     bpy.types.VIEW3D_MT_add.remove(_draw_menu)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

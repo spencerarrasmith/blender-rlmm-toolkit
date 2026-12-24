@@ -14,6 +14,18 @@ def _is_point(self, obj):
     return obj.get(TYPE_KEY) == POINT_IN_SPACE
 
 
+def _intensity(direction, default):
+    return FloatProperty(name="Intensity", description=f"Brightness of the light that shines {direction}",
+                         min=0.0, soft_max=5.0, step=5, precision=2, default=default)
+
+
+def _color(direction, *default):
+    """`default`: red, green and blue as UDK shows them, from 0 to 255."""
+    return FloatVectorProperty(name="Color", description=f"Color of the light that shines {direction}",
+                               subtype='COLOR', size=3, min=0.0, max=1.0,
+                               default=[(value / 255) ** 2.2 for value in default])
+
+
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
     scene_shadows: FloatVectorProperty(
         name="Scene Shadows", description="Darkens the shadows of the whole picture. Higher values are darker",
@@ -56,7 +68,7 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         subtype='XYZ_LENGTH', unit='LENGTH', size=3, min=0.0, default=(200.0, 200.0, 2.0))
     # Goals
     goal_orientation: PointerProperty(
-        name="Goal Orientation", description="A Point In Space in the opening that looks onto the field. "
+        name="Goal Orientation", description="A Point In Space on the front that looks onto the field. "
                                              "If empty, the exporter makes one",
         type=bpy.types.Object, poll=_is_point)
     goal_direction: PointerProperty(
@@ -83,6 +95,22 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     pill_boost_amount: FloatProperty(
         name="Boost Amount", description="How much of a full tank this gives",
         subtype='PERCENTAGE', min=0.0, soft_max=100.0, precision=1, default=100.0)
+    # SwagLight. Directions are the object's own, values are those of the UDK template maps
+    uniform_horizontal: BoolProperty(
+        name="Uniform horizontal lighting", description="Use the same intensity and color for the four lights that "
+                                                        "shine sideways", default=False)
+    down_intensity: _intensity("down, the only one with shadows", 1.3)
+    down_color: _color("down, the only one with shadows", 255, 255, 255)
+    up_intensity: _intensity("up", 0.3)
+    up_color: _color("up", 255, 255, 255)
+    x_plus_intensity: _intensity("towards +X, or sideways if all four are the same", 0.3)
+    x_plus_color: _color("towards +X, or sideways if all four are the same", 255, 255, 255)
+    x_minus_intensity: _intensity("towards -X", 0.3)
+    x_minus_color: _color("towards -X", 255, 255, 255)
+    y_plus_intensity: _intensity("towards +Y", 0.1)
+    y_plus_color: _color("towards +Y", 215, 215, 227)
+    y_minus_intensity: _intensity("towards -Y", 0.1)
+    y_minus_color: _color("towards -Y", 255, 244, 242)
     # Meshes
     sticky_wheels: BoolProperty(
         name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",

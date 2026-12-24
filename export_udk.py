@@ -15,15 +15,19 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
 from . import udk_writer as udk
-from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, TYPE_KEY
+from .add_objects import (BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
+                          TYPE_KEY)
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
 PYLON_HEIGHT = 53.0
-MOUTH_HEIGHT = 0.4533           # of a goal, relative to its top edge
-MOUTH_INSET = 5.0
 # Heights of a boost's pickup, effects and mesh above the ground
 BOOSTS = {BOOST_PAD: ("Pad", (60.0, 0.0, 0.0)), BOOST_PILL: ("Pill", (72.0, 0.0, 4.0))}
+# Each light of a SwagLight: its settings, where it shines, how much it shows in reflections, if it has shadows
+SWAG_LIGHTS = [("down", (0, 0, -1), 1.0, True), ("up", (0, 0, 1), 1.0, False),
+               ("x_plus", (1, 0, 0), 0.1, False), ("x_minus", (-1, 0, 0), 0.1, False),
+               ("y_plus", (0, 1, 0), 0.1, False), ("y_minus", (0, -1, 0), 0.1, False)]
+SWAG_LIGHT_SPACING = 512.0      # only to tell them apart in UDK: where a sun is makes no difference
 LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
 
 
@@ -147,6 +151,26 @@ def _tangents(positions, normals, uv, triangles):
 
 # ------------------------------------------------------------------ lights
 
+def _color(linear):
+    return tuple(round(255 * c ** (1 / 2.2)) for c in linear)
+
+
+def _swag_light(obj, matrix, scale):
+    settings, turn = obj.original.rlmm, matrix.to_3x3().normalized()
+    lights = []
+    for name, direction, specular, shadows in SWAG_LIGHTS:
+        source = "x_plus" if settings.uniform_horizontal and direction[2] == 0 else name
+        intensity, color = getattr(settings, source + "_intensity"), getattr(settings, source + "_color")
+        if intensity <= 0 or max(color) <= 0:
+            continue
+        shines = _mirror(turn @ Vector(direction))
+        up = _mirror(turn @ Vector((0, 0, 1) if direction[2] == 0 else (0, 1, 0)))
+        location = _mirror(matrix.translation) * scale + (Vector() if shadows else shines * SWAG_LIGHT_SPACING)
+        lights.append(udk.Light("DirectionalLight", tuple(location), _rotator(shines, up), _color(color), intensity,
+                                shadows, specular=specular))
+    return lights
+
+
 def _light(obj, matrix, scale):
     """A sun's strength is its brightness in Unreal.
 
@@ -165,7 +189,7 @@ def _light(obj, matrix, scale):
     result = udk.Light(
         LIGHT_KINDS[light.type], tuple(_mirror(matrix.translation) * scale),
         _rotator(_mirror(turn @ Vector((0, 0, -1))), _mirror(turn @ Vector((0, 1, 0)))),
-        tuple(round(255 * (c / peak) ** (1 / 2.2)) for c in color), 1.0, light.use_shadow)
+        _color(color / peak), 1.0, light.use_shadow)
     if light.type == 'SUN':
         result.brightness = energy
     else:
@@ -201,12 +225,12 @@ def _goal(obj, matrix, scale, orientation, direction):
     corners = [Vector(corner) for corner in obj.bound_box]
     low, high = (Vector(pick(c[k] for c in corners) for k in range(3)) for pick in (min, max))
     turn, size = matrix.to_3x3(), matrix.to_scale()
-    mouth = matrix @ Vector(((low.x + high.x) / 2, low.y, high.z * MOUTH_HEIGHT))
-    mouth += turn.col[1].normalized() * MOUTH_INSET / scale
-    made = [] if orientation and direction else [_point(mouth, turn, scale)]
+    center = (low + high) / 2
+    front = matrix @ Vector((center.x, low.y, center.z))
+    made = [] if orientation and direction else [_point(front, turn, scale)]
     settings = obj.original.rlmm
     goal = udk.Goal(
-        tuple(_mirror(matrix @ ((low + high) / 2)) * scale), _facing(turn),
+        tuple(_mirror(matrix @ center) * scale), _facing(turn),
         tuple(abs(s) * (b - a) / 2 * scale for s, a, b in zip(size, low, high)),
         orientation or made[0], direction or made[0],
         settings.team_num, settings.points_to_award, settings.goal_enabled, not settings.no_goal_indicator,
@@ -265,6 +289,8 @@ def scene_to_map(context, name):
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
             else:
                 boosts.append(_boost(obj, marker, matrix, scale))
+        elif marker == SWAG_LIGHT:
+            lights += _swag_light(obj, matrix, scale)
         elif obj.type == 'LIGHT':
             if obj.data.type not in LIGHT_KINDS:
                 warnings.append(f"{obj.name}: {obj.data.type.title()} lights have no Unreal equivalent, skipped")
@@ -297,7 +323,7 @@ def scene_to_map(context, name):
         for target in (obj.rlmm.goal_orientation, obj.rlmm.goal_direction):
             point = target and (points.get((source, target)) or points.get((None, target)))
             if target and not point:
-                warnings.append(f"{obj.name}: its {target.name} is hidden or deleted, used the middle of the opening")
+                warnings.append(f"{obj.name}: its {target.name} is hidden or deleted, used the middle of the front")
             if point and used.setdefault(id(point), obj) != obj:
                 warnings.append(f"{obj.name}: shares its {target.name} with {used[id(point)].name}")
             chosen.append(point)
