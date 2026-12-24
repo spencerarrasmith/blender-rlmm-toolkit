@@ -1,0 +1,1004 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Kismet, UDK's visual scripting, as a type of node editor.
+
+What the nodes are comes from assets/kismet_nodes.json, which was generated from UDK's and the game's class files:
+their names, connectors, settings and default values. Settings keep the names and units that they have in UDK.
+
+UDK draws variables below a node. Blender can't, so they are on the left, below the inputs:
+    square      impulses, in on the left and out on the right
+    circle      variables that the node reads
+    diamond     variables that the node writes, and events
+"""
+import json
+import re
+from pathlib import Path
+
+import bpy
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
+                       PointerProperty, StringProperty)
+
+from . import icons, udk_writer as udk
+
+_DATA = json.loads((Path(__file__).parent / "assets" / "kismet_nodes.json").read_text("utf-8"))
+NODES = {node["class"]: node for node in _DATA["nodes"]}
+TREE = "RLMM_KismetTree"
+PREFIX = "RLMM_"                        # of the nodes' bl_idname. The rest is the name of UDK's class
+SEQUENCE = "Sequence"
+OBJECT = "__object"                     # what's added to a setting's name for the Blender object that it refers to
+ANY = "SequenceVariable"
+KINDS = {"Action": "New Action", "Condition": "New Condition", "Event": "New Event", "Variable": "New Variable"}
+# Which variable goes with a setting that gets its own connector
+VARIABLE_FOR = {"bool": "SeqVar_Bool", "int": "SeqVar_Int", "byte": "SeqVar_Int", "float": "SeqVar_Float",
+                "string": "SeqVar_String", "name": "SeqVar_Name", "vector": "SeqVar_Vector"}
+
+
+# Nodes that maps for Rocket League have no use for. They stay in kismet_nodes.json, but not in the editor.
+# To bring one back, comment out its line.
+DISABLED = {
+    "SeqEvent_Console",
+    "SeqEvent_AnimNotify",
+    "SeqEvent_AIReachedRouteActor",
+    "SeqEvent_AISeeEnemy",
+    "SeqEvent_CrowdAgentReachedDestination",
+    "GFxEvent_FSCommand",
+    "SeqEvent_HudRenderImage",
+    "SeqEvent_HudRenderText",
+    "SeqEvent_MobileButton",
+    "SeqEvent_MobileInput",
+    "SeqEvent_MobileLook",
+    "SeqEvent_MobileMotion",
+    "SeqEvent_MobileObjectPicker",
+    "SeqEvent_MobileRawInput",
+    "SeqEvent_MobileSwipe",
+    "SeqEvent_MobileTouch",
+    "SeqEvent_TouchInput",
+    "SeqEvent_MobileTouchInputVolume",
+    "SeqEvent_ParticleEvent",
+    "SeqEvent_GetInventory",
+    "SeqEvent_LOS",
+    "SeqEvent_SeeDeath",
+    "SeqEvent_ConstraintBroken",
+    "SeqEvent_HitWall",
+    "SeqEvent_Mover",
+    "SeqEvent_ProjectileLanded",
+    "SeqEvent_RigidBodyCollision",
+    "SeqCond_IsInCombat",
+    "SeqCond_IsBenchmarking",
+    "SeqCond_IsConsole",
+    "SeqCond_IsLoggedIn",
+    "SeqCond_IsPIE",
+    "SeqCond_MatureLanguage",
+    "SeqCond_IsSameTeam",
+    "SeqCond_GetServerType",
+    "SeqCond_ShowGore",
+    "SeqAct_HeadTrackingControl",
+    "SeqAct_MITV_Activate",
+    "SeqAct_ModifyHealth",
+    "SeqAct_AIAbortMoveToActor",
+    "SeqAct_AIMoveToActor",
+    "SeqAct_ModifyCover",
+    "SeqAct_MobileCrowdSpawner",
+    "SeqAct_PlayAgentAnimation",
+    "SeqAct_GameCrowdPopulationManagerToggle",
+    "SeqAct_MobileAddInputZones",
+    "SeqAct_MobileClearInputZones",
+    "SeqAct_MobileRemoveInputZone",
+    "SeqAct_MobileSaveLoadValue",
+    "SeqAct_SubstanceSetInputFloat",
+    "SeqAct_SubstanceSetInputImg",
+    "SeqAct_SubstanceSetInputInt",
+    "SeqAct_SubstanceRender",
+    # "SeqEvent_Touch",                 # what trigger volumes set off
+}
+
+
+def _is_a(cls, base):
+    return cls == base or base in NODES.get(cls, {}).get("parents", ())
+
+
+# ------------------------------------------------------------------ settings
+
+_groups = []                            # the property groups that settings need, in the order to register them
+_items = {}                             # {type as text: property group with one `value`}
+
+
+def _refers_to_actor(cls):
+    return cls == "Object" or cls in _DATA["actors"]
+
+
+def _is_kismet(_, tree):
+    return tree.bl_idname == TREE
+
+
+def _properties(name, kind, default=None, update=None):
+    """The Blender properties for a setting: {name: property}"""
+    options = {"name": name, "update": update}
+    if kind == "bool":
+        return {name: BoolProperty(default=bool(default), **options)}
+    if kind == "int":
+        return {name: IntProperty(default=default or 0, **options)}
+    if kind == "byte":
+        return {name: IntProperty(default=default or 0, min=0, max=255, **options)}
+    if kind == "float":
+        return {name: FloatProperty(default=default or 0.0, precision=3, **options)}
+    if kind in ("string", "name"):
+        return {name: StringProperty(default=default or "", **options)}
+    if kind in ("vector", "rotator", "vector2d"):
+        size = 2 if kind == "vector2d" else 3
+        return {name: FloatVectorProperty(size=size, default=default or (0.0,) * size, precision=3, **options)}
+    if kind in ("color", "linearcolor"):
+        return {name: FloatVectorProperty(size=4, default=default or (0.0, 0.0, 0.0, 1.0), min=0.0,
+                                          subtype='COLOR_GAMMA' if kind == "color" else 'COLOR', **options)}
+    if "enum" in kind:
+        values = _DATA["enums"][kind["enum"]]
+        return {name: EnumProperty(items=[(v, v, "") for v in values], default=default or values[0], **options)}
+    if "struct" in kind:
+        return {name: PointerProperty(type=_struct(kind["struct"]), name=name)}
+    if "array" in kind:
+        return {name: CollectionProperty(type=_item(kind["array"]), name=name)}
+    if kind.get("class") == ANY:
+        items = [(ANY, "None", ""), *((cls, NODES[cls]["title"], cls) for cls in sorted(NODES)
+                                      if NODES[cls]["kind"] == "Variable" and cls not in DISABLED)]
+        return {name: EnumProperty(items=items, **options)}
+    text = {name: StringProperty(default=default or "", **options)}
+    if "object" in kind and _refers_to_actor(kind["object"]):
+        text[name + OBJECT] = PointerProperty(type=bpy.types.Object, **options)
+    return text
+
+
+def _new_group(name, annotations):
+    group = type(name, (bpy.types.PropertyGroup,), {"__annotations__": annotations})
+    _groups.append(group)
+    return group
+
+
+def _struct(name):
+    if name not in _items:
+        annotations = {}
+        for field in _DATA["structs"][name]:
+            annotations.update(_properties(field["name"], field["type"], update=_on_change))
+        _items[name] = _new_group(f"RLMM_KismetStruct_{name}", annotations)
+    return _items[name]
+
+
+def _item(kind):
+    if isinstance(kind, dict) and "struct" in kind:
+        return _struct(kind["struct"])
+    key = json.dumps(kind)
+    if key not in _items:
+        _items[key] = _new_group(f"RLMM_KismetItem_{len(_items)}", _properties("value", kind, update=_on_change))
+    return _items[key]
+
+
+def _set_default(owner, name, kind, default):
+    """For lists and structs, whose defaults Blender can't keep in the property itself."""
+    if isinstance(kind, dict) and "array" in kind:
+        values = getattr(owner, name)
+        values.clear()
+        for value in default or [None] * kind.get("size", 0):
+            item = values.add()
+            if isinstance(kind["array"], dict) and "struct" in kind["array"]:
+                _set_fields(item, kind["array"]["struct"], value)
+            elif value is not None:
+                item.value = value
+    elif isinstance(kind, dict) and "struct" in kind:
+        _set_fields(getattr(owner, name), kind["struct"], default)
+
+
+def _set_fields(group, struct, values):
+    for field in _DATA["structs"][struct]:
+        value, kind = (values or {}).get(field["name"]), field["type"]
+        if isinstance(kind, dict) and ("array" in kind or "struct" in kind):
+            _set_default(group, field["name"], kind, value)
+        elif value is not None:
+            setattr(group, field["name"], value)
+
+
+def _draw_setting(layout, owner, name, kind, path, text=None):
+    """`path`: how to get to it from the node, for the buttons of lists."""
+    text = name if text is None else text
+    if isinstance(kind, dict) and "array" in kind:
+        fixed = "size" in kind
+        row = layout.row()
+        row.label(text=text)
+        if not fixed:
+            _list_button(row, path, 'ADD', -1)
+        for i, item in enumerate(getattr(owner, name)):
+            box = layout.box() if isinstance(kind["array"], dict) and "struct" in kind["array"] else layout
+            row = box.row(align=True)
+            column = row.column()
+            if box != layout:
+                _draw_fields(column, item, kind["array"]["struct"], f"{path}[{i}].")
+            else:
+                _draw_setting(column, item, "value", kind["array"], f"{path}[{i}].value", f"[{i}]")
+            if not fixed:
+                _list_button(row, path, 'REMOVE', i)
+    elif isinstance(kind, dict) and "struct" in kind:
+        layout.label(text=text)
+        _draw_fields(layout.box(), getattr(owner, name), kind["struct"], path + ".")
+    elif isinstance(kind, dict) and "enum" not in kind and kind.get("class") != ANY:
+        pointer = name + OBJECT
+        if hasattr(owner, pointer):
+            layout.prop(owner, pointer, text=text)
+            if getattr(owner, pointer):
+                return
+            text = text and " "
+        layout.prop(owner, name, text=text, placeholder="Class'Package.Name'")
+    else:
+        layout.prop(owner, name, text=text)
+
+
+def _draw_fields(layout, group, struct, path):
+    for field in _DATA["structs"][struct]:
+        _draw_setting(layout, group, field["name"], field["type"], path + field["name"])
+
+
+def _list_button(layout, path, action, index):
+    button = layout.operator(RLMM_OT_kismet_list.bl_idname, text="", icon=action, emboss=action == 'ADD')
+    button.path, button.action, button.index = path, action, index
+
+
+class _NodeOperator:
+    """Works on the node that the button is drawn for, or on the active one."""
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    @staticmethod
+    def node(context):
+        node = getattr(context, "kismet_node", None) or getattr(context, "active_node", None)
+        return node if isinstance(node, _KismetNode) else None
+
+    @classmethod
+    def poll(cls, context):
+        return cls.node(context) is not None
+
+
+class RLMM_OT_kismet_list(_NodeOperator, bpy.types.Operator):
+    bl_idname = "rlmm.kismet_list"
+    bl_label = "Change List"
+    bl_description = "Add or remove an entry"
+
+    path: StringProperty()
+    action: EnumProperty(items=[('ADD', "Add", ""), ('REMOVE', "Remove", "")])
+    index: IntProperty()
+
+    def execute(self, context):
+        node = self.node(context)
+        values = node.path_resolve(self.path)
+        if self.action == 'ADD':
+            values.add()
+        else:
+            values.remove(self.index)
+        node.sync()
+        return {'FINISHED'}
+
+
+# ------------------------------------------------------------------ sockets
+
+def _color(rgb, strength=1.0, base=0.0):
+    return tuple(base + strength * c / 255 for c in rgb)
+
+
+class _Socket:
+    @classmethod
+    def draw_color_simple(cls):
+        return cls.simple_color
+
+
+class RLMM_KismetImpulse(_Socket, bpy.types.NodeSocket):
+    """An input or output that sets off what it's linked to"""
+    bl_label = "Impulse"
+    simple_color = (0.8, 0.8, 0.8, 1.0)
+
+    delay: FloatProperty(name="Activate Delay", description="Seconds to wait before passing on an impulse", min=0.0)
+    disabled: BoolProperty(name="Disabled", description="Don't let impulses through")
+
+    def draw(self, context, layout, node, text):
+        layout.active = not self.disabled
+        layout.label(text=text + (f" ({self.delay:g} s)" if self.delay else "") + (" (off)" if self.disabled else ""))
+
+    def draw_color(self, context, node):
+        return (0.25, 0.25, 0.25, 1.0) if self.disabled else self.simple_color
+
+
+class RLMM_KismetVariable(_Socket, bpy.types.NodeSocket):
+    """A connector for variables"""
+    bl_label = "Variable"
+    simple_color = (0.6, 0.6, 0.6, 1.0)
+
+    expected: StringProperty(default=ANY)       # UDK's class of the variables that fit
+    setting: StringProperty()                   # the node's setting that they replace
+    writes: BoolProperty()
+    exposed: BoolProperty()                     # added by the user
+
+    def draw(self, context, layout, node, text):
+        layout.label(text=text)
+
+    def draw_color(self, context, node):
+        expected = getattr(node, "ExpectedType", self.expected) if self.is_output else self.expected
+        if expected not in NODES:
+            return self.simple_color
+        return (*_color(NODES[expected]["color"], 0.8, 0.2), 1.0)
+
+
+class RLMM_KismetEvent(_Socket, bpy.types.NodeSocket):
+    """Links an event to a node that turns events on and off"""
+    bl_label = "Event"
+    simple_color = (1.0, 0.2, 0.2, 1.0)
+
+    def draw(self, context, layout, node, text):
+        layout.label(text=text)
+
+    def draw_color(self, context, node):
+        return self.simple_color
+
+
+# ------------------------------------------------------------------ nodes
+
+class _KismetNode:
+    """What all nodes have in common. A class for each is made from this in _make_nodes()."""
+    udk_class = ""
+
+    @classmethod
+    def poll(cls, tree):
+        return tree.bl_idname == TREE
+
+    @property
+    def data(self):
+        return NODES[self.udk_class]
+
+    def init(self, context):
+        data = self.data
+        for link in data.get("inputs", ()):
+            self.add_impulse(self.inputs, link)
+        for link in data.get("variables", ()):
+            self.add_variable(link)
+        for name in data.get("events", ()):
+            self.inputs.new(RLMM_KismetEvent.__name__, name, use_multi_input=True).display_shape = 'DIAMOND'
+        for link in data.get("outputs", ()):
+            self.add_impulse(self.outputs, link)
+        if data["kind"] == "Event":
+            self.outputs.new(RLMM_KismetEvent.__name__, "Event").display_shape = 'DIAMOND'
+        if data["kind"] == "Variable":
+            socket = self.outputs.new(RLMM_KismetVariable.__name__, "Value")
+            socket.expected = self.udk_class
+        for name, _, kind, default, *_ in data["settings"]:
+            _set_default(self, name, kind, default)
+        self.use_custom_color = True
+        self.color = _color(data["color"], 0.16, 0.13)
+        self.width = max(140, 7 * len(data["title"]) + 50)
+        self.sync()
+
+    def add_impulse(self, sockets, link):
+        many = {"use_multi_input": True} if sockets == self.inputs else {}
+        socket = sockets.new(RLMM_KismetImpulse.__name__, link["name"], **many)
+        socket.display_shape = 'SQUARE'
+        socket.delay, socket.disabled = link.get("delay", 0.0), link.get("disabled", False)
+        socket.hide = link.get("hidden", False)
+        return socket
+
+    def add_variable(self, link):
+        socket = self.inputs.new(RLMM_KismetVariable.__name__, link["name"], use_multi_input=link.get("max", 255) != 1)
+        socket.expected, socket.setting = link["type"], link.get("property", "")
+        socket.writes = link.get("writes", False)
+        socket.display_shape = 'DIAMOND' if socket.writes else 'CIRCLE'
+        socket.hide = link.get("hidden", False)
+        return socket
+
+    def sync(self):
+        """Match the connectors to the settings, for nodes where those decide how many there are."""
+        if hasattr(self, "LinkCount"):
+            _match(self.outputs, [f"Link {i + 1}" for i in range(max(self.LinkCount, 1))],
+                   lambda name: self.add_impulse(self.outputs, {"name": name}), rename=True)
+        for name, value in (("ClassArray", "ClassName"), ("SupportedValues", "ObjectValue")):
+            if values := getattr(self, name, None):     # the last one is what happens if none of the others fit
+                names = [_shown(entry, value) or f"Value {i + 1}" for i, entry in enumerate(list(values)[:-1])]
+                _match(self.outputs, [*names, "Default"], lambda n: self.add_impulse(self.outputs, {"name": n}),
+                       rename=True)
+
+    def draw_label(self):
+        title = self.data["title"]
+        if getattr(self, "Originator", None):
+            title = f"{self.Originator.name} {title}"
+        for name in ("EventName", "FindVarName", "VarName", "InputLabel", "OutputLabel", "VariableLabel"):
+            if value := getattr(self, name, ""):
+                return f'{title} "{value}"'
+        return title
+
+    def draw_buttons(self, context, layout):
+        """What UDK shows on the node: comments, and the values of variables."""
+        if self.ObjComment:
+            layout.label(text=self.ObjComment, icon='INFO')
+        if not self.bSuppressAutoComment:
+            for name, _, _, _, *comment in self.data["settings"]:
+                if comment:
+                    layout.label(text=f"{name}: {_shown(self, name)}")
+        if self.data["kind"] == "Variable":
+            layout.context_pointer_set("kismet_node", self)
+            shown = [(name, kind) for name, group, kind, *_ in self.data["settings"]
+                     if group not in {"SequenceObject", "SequenceVariable"}]
+            for name, kind in shown:
+                _draw_setting(layout, self, name, kind, name, None if kind == "bool" or len(shown) > 1 else "")
+
+    def draw_buttons_ext(self, context, layout):
+        layout.context_pointer_set("kismet_node", self)
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        groups = {}
+        for name, group, kind, *_ in self.data["settings"]:
+            groups.setdefault(group, []).append((name, kind))
+        if hasattr(self, "Originator"):
+            groups.setdefault("SequenceEvent", []).insert(0, ("Originator", None))
+        if self.udk_class not in groups:
+            layout.label(text=self.udk_class)
+        for group in reversed(groups):                  # the node's own settings first, then what all of them have
+            header, body = layout.panel("rlmm_kismet_" + group, default_closed=group == "SequenceObject")
+            header.label(text=group)
+            for name, kind in groups[group] if body else ():
+                if kind is None:
+                    body.prop(self, name)
+                else:
+                    _draw_setting(body, self, name, kind, name)
+        header, body = layout.panel("rlmm_kismet_connectors", default_closed=True)
+        header.label(text="Connectors")
+        if body:
+            self.draw_connectors(body)
+
+    def draw_connectors(self, layout):
+        layout.menu(RLMM_MT_kismet_expose.__name__)
+        for socket in (*self.inputs, *self.outputs):
+            if socket.bl_idname == RLMM_KismetImpulse.__name__:
+                layout.label(text=socket.name)
+                column = layout.column()
+                column.prop(socket, "disabled")
+                column.prop(socket, "delay")
+        for i, socket in enumerate(self.inputs):
+            if getattr(socket, "exposed", False):
+                row = layout.row()
+                row.label(text=socket.name)
+                row.operator(RLMM_OT_kismet_unexpose.bl_idname, text="", icon='X').index = i
+
+
+def _shown(owner, name):
+    """A setting's value as short text."""
+    value = getattr(owner, name + OBJECT, None) or getattr(owner, name)
+    if isinstance(value, float):
+        return f"{value:g}"
+    return value.name if isinstance(value, bpy.types.ID) else str(value)
+
+
+def _match(sockets, names, add, rename=False):
+    """Give `sockets` these names. Links stay with the name, or with the position if `rename`."""
+    if [socket.name for socket in sockets] == names:
+        return
+    if rename:
+        while len(sockets) > len(names):
+            sockets.remove(sockets[-1])
+        for socket, name in zip(sockets, names):
+            socket.name = name
+        for name in names[len(sockets):]:
+            add(name)
+        return
+    for socket in list(sockets):
+        if socket.name not in names:
+            sockets.remove(socket)
+    for i, name in enumerate(names):
+        if name not in sockets:
+            add(name)
+        at = sockets.find(name)
+        if at != i:
+            sockets.move(at, i)
+
+
+class _SequenceNode(_KismetNode):
+    """A sequence within a sequence. Its connectors are the Sequence Activated events, Finish Sequence actions and
+    External Variables inside."""
+
+    def init(self, context):
+        super().init(context)
+        self.sequence = bpy.data.node_groups.new("Sequence", TREE)
+
+    def copy(self, node):
+        if node.sequence:
+            self.sequence = node.sequence.copy()
+
+    def sync(self):
+        inside = sorted(self.sequence.nodes, key=lambda node: -node.location.y) if self.sequence else []
+
+        def names(cls, label):
+            return list(dict.fromkeys(getattr(node, label) for node in inside if node.bl_idname == PREFIX + cls))
+        inputs = names("SeqEvent_SequenceActivated", "InputLabel")
+        outputs = names("SeqAct_FinishSequence", "OutputLabel")
+        variables = {node.VariableLabel: node.ExpectedType for node in inside
+                     if node.bl_idname == PREFIX + "SeqVar_External" and node.VariableLabel not in inputs}
+
+        def add_input(name):
+            if name in inputs:
+                self.add_impulse(self.inputs, {"name": name})
+            else:
+                self.add_variable({"name": name, "type": variables[name]})
+        _match(self.inputs, [*inputs, *variables], add_input)
+        _match(self.outputs, outputs, lambda name: self.add_impulse(self.outputs, {"name": name}))
+        for name, expected in variables.items():
+            socket = self.inputs.get(name)
+            if getattr(socket, "expected", expected) != expected:
+                socket.expected = expected
+
+    def draw_label(self):
+        return self.sequence.name if self.sequence else self.data["title"]
+
+    def draw_buttons(self, context, layout):
+        super().draw_buttons(context, layout)
+        layout.context_pointer_set("kismet_node", self)
+        layout.operator(RLMM_OT_kismet_open.bl_idname, icon='NODETREE')
+
+    def draw_buttons_ext(self, context, layout):
+        if self.sequence:
+            layout.prop(self.sequence, "name")
+        super().draw_buttons_ext(context, layout)
+
+
+def _on_change(self, context):
+    """A setting changed that connectors may depend on."""
+    if isinstance(self, _KismetNode):
+        self.sync()
+    _tidy_soon()
+
+
+def _make_nodes():
+    taken = set(dir(bpy.types.Node)) | set(dir(_SequenceNode))
+    classes = []
+    for name, data in NODES.items():
+        if name in DISABLED or data["kind"] == "Special" and name != SEQUENCE:  # comments are Blender's frames
+            continue
+        annotations = {}
+        for setting, _, kind, default, *_ in data["settings"]:
+            if setting in taken:
+                raise ValueError(f"{name}.{setting} is taken")
+            annotations.update(_properties(setting, kind, default, _on_change))
+        if data["kind"] == "Event":
+            annotations["Originator"] = PointerProperty(
+                name="Originator", type=bpy.types.Object, description="The object that this event is about, such as a "
+                                                                      "trigger. Not all events need one")
+        if name == SEQUENCE:
+            annotations["sequence"] = PointerProperty(type=bpy.types.NodeTree, poll=_is_kismet)
+        base = _SequenceNode if name == SEQUENCE else _KismetNode
+        classes.append(type(PREFIX + name, (base, bpy.types.Node), {
+            "bl_idname": PREFIX + name, "bl_label": data["title"], "bl_description": f"{name}, from {data['package']}",
+            "udk_class": name, "__annotations__": annotations}))
+    return classes
+
+
+# ------------------------------------------------------------------ the tree
+
+class RLMM_KismetTree(bpy.types.NodeTree):
+    """What happens in the map, and when: Kismet, as in UDK"""
+    bl_idname = TREE
+    bl_label = "Kismet"
+    bl_icon = 'EVENT_K'                 # has to be one of Blender's own
+
+    @classmethod
+    def valid_socket_type(cls, socket_type):
+        return socket_type in {RLMM_KismetImpulse.__name__, RLMM_KismetVariable.__name__, RLMM_KismetEvent.__name__}
+
+    def update(self):
+        _tidy_soon()
+
+
+def _fits(link):
+    """Whether UDK would allow this link."""
+    start, end = link.from_socket, link.to_socket
+    if 'NodeReroute' in (link.from_node.bl_idname, link.to_node.bl_idname):
+        return True
+    if start.bl_idname != end.bl_idname:
+        return False
+    if start.bl_idname != RLMM_KismetVariable.__name__ or end.expected == ANY:
+        return True
+    given = getattr(link.from_node, "ExpectedType", start.expected)     # some stand for another variable
+    return given == ANY or _is_a(given, end.expected)
+
+
+def tidy():
+    """What can't be done while Blender is still changing a tree: remove links that UDK wouldn't allow, and update
+    the connectors of nested sequences."""
+    trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and not tree.library]
+    for tree in trees:
+        for node in tree.nodes:
+            if isinstance(node, _SequenceNode):
+                node.sync()
+    for tree in trees:
+        for link in list(tree.links):
+            if not _fits(link):
+                tree.links.remove(link)
+            elif not link.is_valid:
+                link.is_valid = True                            # Kismet may go in circles, Blender's trees may not
+
+
+def _tidy_soon():
+    if not bpy.app.timers.is_registered(tidy):
+        bpy.app.timers.register(tidy, first_interval=0.0)
+
+
+@bpy.app.handlers.persistent
+def _keep_trees(*_):
+    """Blender doesn't save what nothing uses, which would be all of a map's Kismet."""
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname == TREE and not tree.users and not tree.library:
+            tree.use_fake_user = True
+
+
+# ------------------------------------------------------------------ export
+
+_PACKAGES = {cls: "tagame" if package == "TAGame" else package
+             for package, classes in _DATA["packages"].items() for cls in classes}
+
+
+def _package(cls):
+    return _PACKAGES.get(cls, "Engine")
+
+
+class _Export:
+    """Turns the nodes of trees into udk_writer.KismetNodes."""
+
+    def __init__(self, placed):
+        self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
+
+    def plain(self, owner, name, kind, path):
+        """A setting's value, in the same form as the defaults in kismet_nodes.json. Objects are Blender's."""
+        if isinstance(kind, dict) and "array" in kind:
+            if isinstance(kind["array"], dict) and "struct" in kind["array"]:
+                return [self.fields(item, kind["array"]["struct"], path) for item in getattr(owner, name)]
+            return [self.plain(item, "value", kind["array"], path) for item in getattr(owner, name)]
+        value = getattr(owner, name + OBJECT, None) or getattr(owner, name)
+        if isinstance(kind, dict) and "struct" in kind:
+            return self.fields(value, kind["struct"], path)
+        if isinstance(value, str) and value == ANY:
+            return ""
+        if isinstance(value, float):
+            return round(value, 6)
+        return value if isinstance(value, (bool, int, str, bpy.types.ID)) else [round(v, 6) for v in value]
+
+    def fields(self, group, struct, path):
+        return {field["name"]: self.plain(group, field["name"], field["type"], path)
+                for field in _DATA["structs"][struct]}
+
+    def resolve(self, kind, value, path):
+        """The same value as udk_writer takes it, with what objects and references stand for."""
+        if not isinstance(kind, dict) or "enum" in kind:
+            return value
+        if "array" in kind:
+            return [self.resolve(kind["array"], item, path) for item in value]
+        if "struct" in kind:
+            return [(field["name"], field["type"], self.resolve(field["type"], value[field["name"]], path))
+                    for field in _DATA["structs"][kind["struct"]]]
+        if isinstance(value, bpy.types.ID):
+            if value not in self.placed:
+                self.missing.add(value.name)
+            return self.placed.get(value)
+        if not value:
+            return None
+        if value in NODES:                                      # a type of variable
+            return udk.Reference("Core", "Class", f"{_package(value)}.{value}")
+        found = re.fullmatch(r"(\w+)'([\w-]+(?:\.[\w-]+)*)'", value.strip())
+        cls, target = found.groups() if found else (None, "")
+        if cls and cls.lower() == "class":
+            name = target.rpartition(".")[2]
+            return udk.Reference("Core", "Class", f"{_package(name)}.{name}")
+        if "." not in target:
+            self.unusable.add(path)
+            return None
+        return udk.Reference(_package(cls), cls, target)
+
+    def settings(self, node):
+        found = []
+        for name, _, kind, default, *_ in node.data["settings"]:
+            path = f"{node.name}: {name}"
+            value = self.plain(node, name, kind, path)
+            if value != _rounded(default):
+                if node.udk_class == "SeqVar_Bool" and name == "bValue":        # it's a number there
+                    kind, value = "int", int(value)
+                found.append((name, kind, self.resolve(kind, value, path)))
+                if name == "AutoCloseCount":                    # the first time counts from this
+                    found.append(("CurrentCloseCount", kind, value))
+        if originator := getattr(node, "Originator", None):
+            found.append(("Originator", {"object": "Actor"}, self.resolve({"object": "Actor"}, originator, node.name)))
+        return found
+
+    def tree(self, tree):
+        made = {}                                               # {node: KismetNode}
+        for node in tree.nodes:
+            x, y = node.location_absolute
+            if node.bl_idname == "NodeFrame":
+                made[node] = udk.KismetNode("SequenceFrame", location=(int(x), int(-y)), settings=[
+                    ("SizeX", "int", int(node.width)), ("SizeY", "int", int(node.height)),
+                    ("bDrawBox", "bool", True), ("ObjComment", "string", node.label)])
+            elif isinstance(node, _KismetNode):
+                data = node.data
+                item = made[node] = udk.KismetNode(
+                    node.udk_class, _package(node.udk_class), data["version"], location=(int(x), int(-y)),
+                    settings=self.settings(node), is_matinee=_is_a(node.udk_class, "SeqAct_Interp"))
+                if getattr(node, "Originator", None):
+                    item.title = node.draw_label()
+                if item.is_matinee:
+                    self.still.add(node.name)
+                self.connectors(node, item)
+
+        linked = {}                                             # {input: [output]}, past reroutes
+        for link in tree.links:
+            linked.setdefault(link.to_socket, []).append(link.from_socket)
+
+        def sources(socket):
+            for start in linked.get(socket, ()):
+                if start.node.bl_idname == "NodeReroute":
+                    yield from sources(start.node.inputs[0])
+                elif start.node in made and start.bl_idname == socket.bl_idname:
+                    yield start
+        for node, item in made.items():
+            if not isinstance(node, _KismetNode):
+                continue
+            impulses = [s for s in node.inputs if s.bl_idname == RLMM_KismetImpulse.__name__]
+            for i, socket in enumerate(impulses):
+                for start in sources(socket):
+                    outputs = [s for s in start.node.outputs if s.bl_idname == RLMM_KismetImpulse.__name__]
+                    made[start.node].outputs[outputs.index(start)].links.append((item, i))
+            variables = [s for s in node.inputs if s.bl_idname == RLMM_KismetVariable.__name__]
+            for socket, variable in zip(variables, item.variables):
+                variable.links = [made[start.node] for start in sources(socket)]
+            events = [s for s in node.inputs if s.bl_idname == RLMM_KismetEvent.__name__]
+            item.events = [(socket.name, [made[start.node] for start in sources(socket)]) for socket in events]
+
+        for node, item in made.items():
+            if isinstance(node, _SequenceNode) and node.sequence:
+                self.sequence(item, self.tree(node.sequence), node.sequence.name)
+        return list(made.values())
+
+    @staticmethod
+    def sequence(item, nodes, name):
+        """Put nodes into a sequence, and connect it to those inside that stand for its connectors."""
+        item.nodes, item.title = nodes, name
+        for connectors, cls, label in (
+                (item.inputs, "SeqEvent_SequenceActivated", "InputLabel"),
+                (item.outputs, "SeqAct_FinishSequence", "OutputLabel"),
+                (item.variables, "SeqVar_External", "VariableLabel")):
+            default = next(default for setting, _, _, default, *_ in NODES[cls]["settings"] if setting == label)
+            inside = {dict((s[0], s[2]) for s in node.settings).get(label, default): node
+                      for node in nodes if node.kind == cls}
+            for connector in connectors:
+                connector.inside = inside.get(connector.name)
+
+    @staticmethod
+    def connectors(node, item):
+        def impulses(sockets):
+            return [udk.KismetImpulse(s.name, s.delay, s.disabled, s.hide) for s in sockets
+                    if s.bl_idname == RLMM_KismetImpulse.__name__]
+        item.inputs, item.outputs = impulses(node.inputs), impulses(node.outputs)
+        given = iter(node.data.get("variables", ()))
+        for socket in node.inputs:
+            if socket.bl_idname != RLMM_KismetVariable.__name__:
+                continue
+            link = {"min": 0} if socket.exposed else next(given, {})
+            item.variables.append(udk.KismetVariable(
+                socket.name, socket.expected, _package(socket.expected), setting=socket.setting,
+                writes=socket.writes, never_read=link.get("never_read", False), modifies=link.get("modifies", False),
+                any_kind=link.get("any", False), hidden=socket.hide, least=link.get("min", 1),
+                most=link.get("max", 255)))
+
+
+def _rounded(value):
+    if isinstance(value, float):
+        return round(value, 6)
+    if isinstance(value, list):
+        return [_rounded(item) for item in value]
+    return {key: _rounded(item) for key, item in value.items()} if isinstance(value, dict) else value
+
+
+def to_udk(placed):
+    """All of the file's Kismet as (udk_writer.KismetNodes, warnings). `placed`: {object: what it is in the map}.
+
+    A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
+    others become sequences in it."""
+    tidy()
+    trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes]
+    nested = {node.sequence for tree in trees for node in tree.nodes if isinstance(node, _SequenceNode)}
+    trees = [tree for tree in trees if tree not in nested]
+    export, nodes = _Export(placed), []
+    for tree in trees:
+        inside = export.tree(tree)
+        if len(trees) == 1 or tree.name == "Main_Sequence":
+            nodes += inside
+        else:
+            item = udk.KismetNode(SEQUENCE, location=(0, 200 * len(nodes)))
+            export.sequence(item, inside, tree.name)
+            nodes.append(item)
+    warnings = []
+    if export.missing:
+        warnings.append("Kismet refers to objects that aren't in the map: " + ", ".join(sorted(export.missing)))
+    if export.unusable:
+        warnings.append("Kismet settings that aren't full names like SoundCue'Package.Group.Name', ignored: "
+                        + ", ".join(sorted(export.unusable)))
+    if export.still:
+        warnings.append("Matinees don't have any animation yet: " + ", ".join(sorted(export.still)))
+    return nodes, warnings
+
+
+# ------------------------------------------------------------------ operators
+
+class RLMM_OT_kismet_open(_NodeOperator, bpy.types.Operator):
+    bl_idname = "rlmm.kismet_open"
+    bl_label = "Open Sequence"
+    bl_description = "Show what's inside this sequence. The path at the top of the editor leads back"
+
+    @classmethod
+    def poll(cls, context):
+        return getattr(cls.node(context), "sequence", None) and context.space_data.type == 'NODE_EDITOR'
+
+    def execute(self, context):
+        node = self.node(context)
+        context.space_data.path.append(node.sequence, node=node)
+        return {'FINISHED'}
+
+
+class RLMM_OT_kismet_expose(_NodeOperator, bpy.types.Operator):
+    bl_idname = "rlmm.kismet_expose"
+    bl_label = "Expose Variable"
+    bl_description = "Add a connector for this setting, so that a variable can replace it"
+
+    setting: StringProperty()
+
+    def execute(self, context):
+        node = self.node(context)
+        socket = node.add_variable({"name": self.setting, "type": dict(exposable(node))[self.setting],
+                                    "property": self.setting})
+        socket.exposed = True
+        return {'FINISHED'}
+
+
+class RLMM_OT_kismet_unexpose(_NodeOperator, bpy.types.Operator):
+    bl_idname = "rlmm.kismet_unexpose"
+    bl_label = "Remove Connector"
+    bl_description = "Remove this connector and its links"
+
+    index: IntProperty()
+
+    def execute(self, context):
+        node = self.node(context)
+        node.inputs.remove(node.inputs[self.index])
+        return {'FINISHED'}
+
+
+def exposable(node):
+    """[(setting, class of its variables)] of the settings that don't have a connector yet."""
+    found = {getattr(socket, "setting", "") for socket in node.inputs}
+    for name, group, kind, *_ in node.data["settings"]:
+        if group == "SequenceObject" or name in found or node.data["kind"] == "Variable":
+            continue
+        kind = kind.get("array", kind) if isinstance(kind, dict) else kind
+        if isinstance(kind, dict):
+            if "object" in kind:
+                yield name, "SeqVar_Object"
+        elif kind in VARIABLE_FOR:
+            yield name, VARIABLE_FOR[kind]
+
+
+class RLMM_MT_kismet_expose(bpy.types.Menu):
+    bl_label = "Expose Variable"
+
+    def draw(self, context):
+        node = _NodeOperator.node(context)
+        for name, _ in exposable(node) if node else ():
+            self.layout.operator(RLMM_OT_kismet_expose.bl_idname, text=name).setting = name
+
+
+# ------------------------------------------------------------------ menus
+
+def _shows_kismet(context):
+    return getattr(context.space_data, "tree_type", "") == TREE
+
+
+def _add_button(layout, name, text=None, **settings):
+    button = layout.operator("node.add_node", text=text or NODES[name]["title"])
+    button.type, button.use_transform = PREFIX + name, True
+    for key, value in settings.items():
+        setting = button.settings.add()
+        setting.name, setting.value = key, value
+
+
+def _make_menus():
+    """A menu for each kind of node, with one for each category in it, as in UDK."""
+    menus = []
+
+    def new_menu(name, label, draw):
+        menu = type(f"RLMM_MT_kismet_{name}", (bpy.types.Menu,), {
+            "bl_idname": f"RLMM_MT_kismet_{name}", "bl_label": label, "draw": draw,
+            "bl_options": {'SEARCH_ON_KEY_PRESS'}})
+        menus.append(menu)
+        return menu.bl_idname
+
+    def draw_menu(submenus, names):
+        titles = [NODES[name]["title"] for name in names]
+
+        def draw(self, context):
+            for submenu in submenus:
+                self.layout.menu(submenu)
+            self.layout.operator_context = 'INVOKE_REGION_WIN'
+            for name, title in zip(names, titles):
+                _add_button(self.layout, name, f"{title} ({name})" if titles.count(title) > 1 else title)
+        return draw
+
+    for kind, label in KINDS.items():
+        categories = {}
+        for name, data in NODES.items():
+            if data["kind"] == kind and name not in DISABLED:
+                categories.setdefault(data.get("category", ""), []).append(name)
+        for names in categories.values():
+            names.sort(key=lambda name: NODES[name]["title"].lower())
+        submenus = [new_menu(f"{kind}_{i}", category, draw_menu([], categories[category]))
+                    for i, category in enumerate(sorted(categories, key=str.lower)) if category]
+        new_menu(kind, label, draw_menu(submenus, categories.get("", [])))
+    return menus
+
+
+class RLMM_MT_kismet_event_for_object(bpy.types.Menu):
+    bl_label = "New Event Using Object"
+
+    def draw(self, context):
+        self.layout.operator_context = 'INVOKE_REGION_WIN'
+        for name in sorted(set(_DATA["object_events"]) - DISABLED, key=lambda name: NODES[name]["title"].lower()):
+            _add_button(self.layout, name, Originator=repr(context.object))
+
+
+def _draw_add_menu(self, context):
+    if not _shows_kismet(context):
+        return
+    layout = self.layout
+    if context.object:
+        name = context.object.name
+        _add_button(layout, "SeqVar_Object", f'New Object Var Using "{name}"',
+                    **{"ObjValue" + OBJECT: repr(context.object)})
+        layout.menu(RLMM_MT_kismet_event_for_object.__name__, text=f'New Event Using "{name}"')
+        layout.separator()
+    for kind in KINDS:
+        layout.menu(f"RLMM_MT_kismet_{kind}")
+    layout.separator()
+    _add_button(layout, SEQUENCE, "New Sequence")
+    button = layout.operator("node.add_node", text="New Comment")
+    button.type, button.use_transform = "NodeFrame", True
+
+
+def _draw_context_menu(self, context):
+    if _shows_kismet(context) and _NodeOperator.node(context):
+        self.layout.separator()
+        self.layout.menu(RLMM_MT_kismet_expose.__name__)
+
+
+def _draw_header(self, context):
+    if _shows_kismet(context):
+        self.layout.label(text="", icon_value=icons.kismet())
+
+
+# ------------------------------------------------------------------ registration
+
+_node_classes = _make_nodes()
+_menus = _make_menus()
+_classes = (*_groups, RLMM_KismetImpulse, RLMM_KismetVariable, RLMM_KismetEvent, RLMM_KismetTree, *_node_classes,
+            RLMM_OT_kismet_list, RLMM_OT_kismet_open, RLMM_OT_kismet_expose, RLMM_OT_kismet_unexpose,
+            RLMM_MT_kismet_expose, RLMM_MT_kismet_event_for_object, *_menus)
+
+
+def register():
+    for cls in _classes:
+        bpy.utils.register_class(cls)
+    bpy.types.NODE_MT_add.append(_draw_add_menu)
+    bpy.types.NODE_MT_context_menu.append(_draw_context_menu)
+    bpy.types.NODE_HT_header.prepend(_draw_header)
+    bpy.app.handlers.save_pre.append(_keep_trees)
+
+
+def unregister():
+    bpy.app.handlers.save_pre.remove(_keep_trees)
+    if bpy.app.timers.is_registered(tidy):
+        bpy.app.timers.unregister(tidy)
+    bpy.types.NODE_HT_header.remove(_draw_header)
+    bpy.types.NODE_MT_context_menu.remove(_draw_context_menu)
+    bpy.types.NODE_MT_add.remove(_draw_add_menu)
+    for cls in reversed(_classes):
+        bpy.utils.unregister_class(cls)

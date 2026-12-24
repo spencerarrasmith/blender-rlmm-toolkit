@@ -16,7 +16,7 @@ from bpy.props import StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import materials, textures, udk_writer as udk
+from . import kismet, materials, textures, udk_writer as udk
 from .add_objects import (BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
 
@@ -398,6 +398,7 @@ def scene_to_map(context, name):
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, warnings = [], [], [], [], [], [], []
+    placed = {}                         # {object: what it is in the map}, for Kismet
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
     looks = _Materials(taken)
@@ -412,6 +413,8 @@ def scene_to_map(context, name):
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
         source = instance.parent.original if instance.is_instance else None
+        before = spawns, pylons, boosts, lights, actors
+        counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
                 tuple(location + Vector((0, 0, SPAWN_HEIGHT))),
@@ -464,6 +467,10 @@ def scene_to_map(context, name):
                 channel=settings.rb_channel, block_rigid_body=settings.block_rigid_body,
                 disable_all_rigid_body=settings.disable_all_rigid_body, ball_indicator=settings.show_ball_indicator)
                 for mesh, sections in meshes]
+        if not source:
+            made = [items[count] for items, count in zip(before, counts) if len(items) > count]
+            made += [points[None, obj.original]] if marker == POINT_IN_SPACE else []
+            placed.update({obj.original: item for item in made})
 
     made_points, used = [], {}
     for obj, matrix, source in goal_objects:
@@ -477,6 +484,8 @@ def scene_to_map(context, name):
             chosen.append(point)
         goal, made = _goal(obj.evaluated_get(depsgraph), matrix, scale, *chosen)
         goals.append(goal)
+        if not source:
+            placed[obj] = goal
         made_points += made
 
     if len(pylons) != 1:
@@ -484,6 +493,8 @@ def scene_to_map(context, name):
     if not spawns:
         raise ExportError("A map needs a Player Spawn (Add > RLMM Toolkit > Player Spawn)")
     warnings += looks.finish()
+    nodes, kismet_warnings = kismet.to_udk(placed)
+    warnings += kismet_warnings
     if not actors:
         warnings.append("There are no meshes to drive on")
     if not lights:
@@ -492,7 +503,7 @@ def scene_to_map(context, name):
     all_points = [*points.values(), *made_points]
     return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training)), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), nodes), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):

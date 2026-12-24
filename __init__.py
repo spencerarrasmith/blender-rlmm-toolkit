@@ -4,10 +4,10 @@
 Each feature lives in its own module with register() and unregister(). To add one, import it
 here and list it in _modules.
 """
-from . import add_objects, export_udk, icons, materials, object_panels, settings, sidebar
+from . import add_objects, export_udk, icons, kismet, materials, object_panels, settings, sidebar
 
 # icons and settings first, the others use them
-_modules = (icons, settings, materials, add_objects, export_udk, object_panels, sidebar)
+_modules = (icons, settings, materials, add_objects, export_udk, object_panels, sidebar, kismet)
 
 
 def register():

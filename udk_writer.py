@@ -227,6 +227,60 @@ class WorldSettings:
 
 
 @dataclass
+class Reference:
+    """Something outside the map, such as SoundCue'Package.Group.Name'."""
+    package: str                        # of the class
+    kind: str                           # the class
+    path: str
+
+
+@dataclass
+class KismetImpulse:
+    """An input or output that sets off others."""
+    name: str
+    delay: float = 0.0
+    disabled: bool = False
+    hidden: bool = False
+    links: list = field(default_factory=list)           # for outputs: (KismetNode, which of its inputs)
+    inside: object = None               # for sequences: the KismetNode inside that this stands for
+
+
+@dataclass
+class KismetVariable:
+    """A connector for variables."""
+    name: str
+    kind: str                           # the class of variables that fit
+    kind_package: str = "Engine"
+    links: list = field(default_factory=list)           # KismetNodes
+    setting: str = ""                   # what the variables replace
+    writes: bool = False
+    never_read: bool = False
+    modifies: bool = False
+    any_kind: bool = False
+    hidden: bool = False
+    least: int = 1
+    most: int = 255
+    inside: object = None               # as above
+
+
+@dataclass
+class KismetNode:
+    """`settings`: (name, type, value) of those that aren't at their default, with types as in kismet_nodes.json."""
+    kind: str
+    package: str = "Engine"
+    version: int = 1
+    title: str = ""
+    location: tuple = (0, 0)
+    settings: list = field(default_factory=list)
+    inputs: list = field(default_factory=list)          # KismetImpulse
+    outputs: list = field(default_factory=list)         # KismetImpulse
+    variables: list = field(default_factory=list)       # KismetVariable
+    events: list = field(default_factory=list)          # (name, [KismetNode])
+    nodes: list = field(default_factory=list)           # of a sequence: what's in it
+    is_matinee: bool = False
+
+
+@dataclass
 class Map:
     name: str
     pylon: Pylon
@@ -237,6 +291,7 @@ class Map:
     goals: list = field(default_factory=list)
     boosts: list = field(default_factory=list)
     world: WorldSettings = field(default_factory=WorldSettings)
+    kismet: list = field(default_factory=list)          # KismetNodes, whose settings may refer to the objects above
 
 
 # ------------------------------------------------------------------ package
@@ -286,9 +341,13 @@ class _Package:
         """Something in one of the game's packages. path: "Package.Group.Subgroup", objects: as in import_."""
         return self.import_(*(("Core", "Package", part) for part in path.split(".")), *objects)
 
+    def name_of(self, ref):
+        """The name that an object was exported with."""
+        return self._exports[ref - 1]["text"]
+
     def export(self, class_ref, outer, name, flags, archetype=0):
         """Reserve an object, so others can refer to it before its contents are known."""
-        self._exports.append({"class": class_ref, "outer": outer, "name": self.name(name), "flags": flags,
+        self._exports.append({"class": class_ref, "outer": outer, "name": self.name(name), "text": name, "flags": flags,
                               "archetype": archetype, "body": None, "net_index": 0, "bulk": []})
         return len(self._exports)
 
@@ -310,6 +369,40 @@ class _Package:
         self._fill(ref, pack("<2iIHii", cls, cls, 0xFFFFFFFF, 0, 0, -1), props, native)
 
     # -- properties
+
+    def value(self, kind, value, refer):
+        """(property type, its extra data, the value as bytes) for a type of kismet_nodes.json."""
+        if isinstance(kind, dict):
+            if "array" in kind:
+                encoded = [self.value(kind["array"], item, refer) for item in value]
+                return "ArrayProperty", b"", pack("<i", len(encoded)) + b"".join(data for _, _, data in encoded)
+            if "struct" in kind:
+                data = b"".join(self.setting(*item, refer) for item in value) + self.name("None")
+                return "StructProperty", self.name(kind["struct"]), data
+            if "enum" in kind:
+                return "ByteProperty", self.name(kind["enum"]), self.name(value)
+            return "ObjectProperty", b"", pack("<i", refer(value))
+        if kind == "bool":
+            return "BoolProperty", pack("<B", value), b""                       # the value is in the tag
+        if kind == "byte":
+            return "ByteProperty", self.name("None"), pack("<B", value)
+        if kind in ("int", "float"):
+            return kind.title() + "Property", b"", pack("<i" if kind == "int" else "<f", value)
+        if kind == "string":
+            return "StrProperty", b"", _fstring(value)
+        if kind == "name":
+            return "NameProperty", b"", self.name(value or "None")
+        if kind == "color":
+            r, g, b, a = (min(max(round(c * 255), 0), 255) for c in value)
+            return "StructProperty", self.name("Color"), bytes((b, g, r, a))
+        if kind == "rotator":                                                   # degrees
+            return "StructProperty", self.name("Rotator"), pack("<3i", *(round(c * 65536 / 360) for c in value))
+        struct_name = {"vector": "Vector", "vector2d": "Vector2D", "linearcolor": "LinearColor"}[kind]
+        return "StructProperty", self.name(struct_name), pack(f"<{len(value)}f", *value)
+
+    def setting(self, name, kind, value, refer):
+        kind, extra, data = self.value(kind, value, refer)
+        return self._tag(name, kind, data, extra)
 
     def _tag(self, name, kind, value, extra=b"", index=0):
         return self.name(name) + self.name(kind) + pack("<2i", len(value), index) + extra + value
@@ -780,6 +873,91 @@ def _materials(p, materials):
     return refs
 
 
+# ------------------------------------------------------------------ Kismet
+
+def _spread(count, most):
+    """How far down UDK draws each of `count` connectors on a side, if the longer side has `most`."""
+    step = 22 * most / max(count, 1)
+    return [round(step * (i + 0.5)) + 3 for i in range(count)]
+
+
+def _connector(p, y, delta, hidden, *props, axis="DrawY"):
+    """What all kinds of connectors have in common, as elements of an array."""
+    return b"".join([*props, p.int(axis, y + delta), p.bool("bHidden", hidden), p.bool("bClampedMax", False),
+                     p.bool("bClampedMin", False), p.int("OverrideDelta", delta), p.name("None")])
+
+
+def _impulses(p, property_name, impulses, most, y, refs):
+    data = []
+    for impulse, delta in zip(impulses, _spread(len(impulses), most)):
+        props = [p.string("LinkDesc", impulse.name), p.bool("bHasImpulse", False)]
+        if property_name == "InputLinks":
+            props.append(p.int("QueuedActivations", 0))
+        else:
+            links = [b"".join([p.object("LinkedOp", refs[id(node)]), p.int("InputLinkIdx", i), p.name("None")])
+                     for node, i in impulse.links]
+            props.insert(0, p.array("Links", len(links), b"".join(links)))
+        props += [p.bool("bDisabled", impulse.disabled), p.bool("bDisabledPIE", False),
+                  p.object("LinkedOp", refs[id(impulse.inside)] if impulse.inside else 0),
+                  p.float("ActivateDelay", impulse.delay)]
+        data.append(_connector(p, y + 23, delta, impulse.hidden, *props))
+    return p.array(property_name, len(data), b"".join(data))
+
+
+def _kismet(p, outer, nodes, names, refer, refs):
+    """Write the nodes of a sequence, and return their references. `names`: how many of each class it has so far."""
+    own = []
+    for node in nodes:
+        number = names[node.kind] = names.get(node.kind, -1) + 1
+        ref = p.export(p.class_(node.package, node.kind), outer, f"{node.kind}_{number}", INNER)
+        refs[id(node)] = ref
+        own.append(ref)
+    for node, ref in zip(nodes, own):
+        inside = _kismet(p, ref, node.nodes, {}, refer, refs)
+        (x, y), most = node.location, max(len(node.inputs), len(node.outputs), 1)
+        props = [p.setting(*setting, refer) for setting in node.settings]
+        if node.title:
+            props.append(p.string("ObjName", node.title))
+        if node.inputs:
+            props.append(_impulses(p, "InputLinks", node.inputs, most, y, refs))
+        if node.outputs:
+            props.append(_impulses(p, "OutputLinks", node.outputs, most, y, refs))
+        at, connectors = 0, []
+        for variable in node.variables:
+            width = 7 * len(variable.name) + 15
+            connectors.append(_connector(
+                p, x + 15, at + width // 2, variable.hidden,
+                p.object("ExpectedType", p.class_(variable.kind_package, variable.kind)),
+                p.objects("LinkedVariables", [refs[id(linked)] for linked in variable.links]),
+                p.string("LinkDesc", variable.name),
+                p.name_("LinkVar", p.name_of(refs[id(variable.inside)]) if variable.inside else "None"),
+                p.name_("PropertyName", variable.setting or "None"), p.bool("bWriteable", variable.writes),
+                p.bool("bSequenceNeverReadsOnlyWritesToThisVar", variable.never_read),
+                p.bool("bModifiesLinkedObject", variable.modifies), p.int("MinVars", variable.least),
+                p.int("MaxVars", variable.most), p.bool("bAllowAnyType", variable.any_kind), axis="DrawX"))
+            at += width
+        if connectors:
+            props.append(p.array("VariableLinks", len(connectors), b"".join(connectors)))
+        connectors = []
+        for name, events in node.events:
+            connectors.append(_connector(
+                p, x + 15, at + 25, False, p.object("ExpectedType", p.class_("Engine", "SequenceEvent")),
+                p.objects("LinkedEvents", [refs[id(event)] for event in events]), p.string("LinkDesc", name),
+                axis="DrawX"))
+            at += 50
+        if connectors:
+            props.append(p.array("EventLinks", len(connectors), b"".join(connectors)))
+        if inside:
+            props.append(p.objects("SequenceObjects", inside))
+        props += [p.int("ObjInstanceVersion", node.version), p.object("ParentSequence", outer),
+                  p.int("ObjPosX", x), p.int("ObjPosY", y)]
+        if node.kind != "SequenceFrame":
+            props += [p.int("DrawWidth", max(at + 30, 32)), p.int("DrawHeight", 22 * most + 40)]
+        # A Matinee also keeps where things were before it moved them: nowhere yet
+        p.fill_object(ref, props, pack("<i", 0) if node.is_matinee else b"")
+    return own
+
+
 def write_map(m):
     """The bytes of a .udk file."""
     p = _Package()
@@ -935,7 +1113,18 @@ def write_map(m):
         p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
         p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
-    p.fill_object(sequence)
+    # Kismet comes last, because it refers to all of the above
+    placed = {id(item): ref for items, refs in (
+        (m.spawns, spawns), ([m.pylon], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
+        (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3])) for item, ref in zip(items, refs)}
+
+    def refer(value):
+        if isinstance(value, Reference):
+            path, _, object_name = value.path.rpartition(".")
+            return p.asset(path, (value.package, value.kind, object_name))
+        return placed[id(value)] if value else 0
+    nodes = _kismet(p, sequence, m.kismet, {}, refer, {})
+    p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
     actors = [info, brush, *spawns, pylon, *points, *goals, *boosts, *lights, *mesh_actors]     # 2 fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import bpy.utils.previews
 
-LOGO = Path(__file__).parent / "assets" / "logo_rlmm_blender.svg"
+_FILES = {"logo": "logo_rlmm_blender.svg", "kismet": "logo_rlmm_kismet.svg"}
 
 _previews = None
 
@@ -13,10 +13,15 @@ def logo():
     return _previews["logo"].icon_id
 
 
+def kismet():
+    return _previews["kismet"].icon_id
+
+
 def register():
     global _previews
     _previews = bpy.utils.previews.new()
-    _previews.load("logo", str(LOGO), 'IMAGE')
+    for name, file in _FILES.items():
+        _previews.load(name, str(Path(__file__).parent / "assets" / file), 'IMAGE')
 
 
 def unregister():
