@@ -171,7 +171,7 @@ _MARKER_SECTIONS = {
     BOOST_PILL: [("Boost Pill", _draw_boost_pill)],
     SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS],
     CUBE_CAPTURE: [("SceneCaptureCubeMapActor", _draw_cube_capture)],
-    BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume)],
+    BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume), ("Physical Material", _draw_physical_material)],
     DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
     GRAVITY_VOLUME: [("Gravity Volume", _draw_gravity_volume)],

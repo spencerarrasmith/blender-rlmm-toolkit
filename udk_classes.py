@@ -77,6 +77,7 @@ class Surface:
     ground_tolerance: float = 0.96      # if it's this level: the Z of its normal, so 1 is perfectly flat
     tire_friction: float = 1.0
     sound: str = ""                     # what it sounds like, as an AkSwitchValue
+    friction: float = 0.7
 
 
 @dataclass
@@ -184,6 +185,7 @@ class Volume:
     extent: tuple                       # half its size
     settings: list = field(default_factory=list)        # as in KismetNode
     channel: str = None                 # a value of ERBCollisionChannel, if it isn't the usual one
+    surface: Surface = None
 
 
 @dataclass

@@ -548,6 +548,39 @@ def _cube_captures(p, level, captures):
     return actors
 
 
+def _physical_materials(p, actors):
+    """Returns a function that gives the reference of a Surface, and stores each once."""
+    stored = {}
+    meshes = {mesh.name.lower() for placed in actors for mesh in (placed.mesh, *placed.pieces)}
+
+    def physical_material(surface, heavy=False):
+        """`surface` can be None for something heavy. What the game itself added to these is a second object inside."""
+        if (id(surface), heavy) not in stored:
+            base = "KActor" if not surface else f"{surface.name}_KActor" if heavy else surface.name
+            name, number, taken = base, 1, meshes | p.assets()
+            while name.lower() in taken:
+                name, number = f"{base}_{number}", number + 1
+            ref = stored[id(surface), heavy] = p.export(p.class_("Engine", "PhysicalMaterial"), 0, name, ASSET)
+            own = p.export(p.class_("tagame", "PhysicalMaterialProperty_TA"), ref,
+                           "PhysicalMaterialProperty_TA_0", ASSET)
+            made, usual = surface or Surface(""), Surface("")
+
+            def changed(*settings):
+                return [write(name, getattr(made, field)) for write, name, field in settings
+                        if getattr(made, field) != getattr(usual, field)]
+            friction = changed((p.float, "Friction", "friction"))
+            weight = [p.float(n, 1e11) for n in ("Density", "AngularDamping", "LinearDamping")] if heavy else []
+            if heavy and not friction:
+                friction = [p.float("Friction", 0.1)]                   # as in a map with working KActors
+            p.fill_object(ref, [*friction, *weight, p.object("PhysicalMaterialProperty", own)])
+            p.fill_object(own, changed(
+                (p.float, "TireFrictionScale", "tire_friction"), (p.name_, "AkSwitchValue", "sound"),
+                (p.bool, "bStickyWheels", "sticky"), (p.bool, "bConsiderForGround", "ground"),
+                (p.float, "GroundToleranceZ", "ground_tolerance")))
+        return stored[id(surface), heavy]
+    return physical_material
+
+
 def _brush(p, volume, i, component, extent, *settings):
     """Fill the BrushComponent of a volume, and make its Model, a box. Returns the Model."""
     model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
@@ -560,7 +593,7 @@ def _brush(p, volume, i, component, extent, *settings):
     return model
 
 
-def _volumes(p, level, volumes, first):
+def _volumes(p, level, volumes, first, physical_material):
     """Reserve the volumes. Returns their references, and a function that fills them, for when `refer` knows
     everything that their settings refer to. `first`: the number of brushes so far."""
     package = lambda volume: "tagame" if volume.kind.endswith("_TA") else "Engine"
@@ -572,7 +605,8 @@ def _volumes(p, level, volumes, first):
             component = p.export(p.class_("Engine", "BrushComponent"), ref, f"BrushComponent_{i}", INNER,
                                  p.default(package(volume), volume.kind, "BrushComponent", "BrushComponent0"))
             channel = [p.enum("RBChannel", "ERBCollisionChannel", volume.channel)] if volume.channel else []
-            model = _brush(p, ref, i, component, volume.extent, *channel)
+            surface = [p.object("PhysMaterialOverride", physical_material(volume.surface))] if volume.surface else []
+            model = _brush(p, ref, i, component, volume.extent, *channel, *surface)
             p.fill_actor(ref, [
                 *(p.setting(*setting, refer) for setting in volume.settings), p.object("Brush", model),
                 p.object("BrushComponent", component), p.vector("Location", volume.location),
@@ -652,11 +686,9 @@ def _boosts(p, level, boosts, materials):
     return actors
 
 
-def _mesh_actors(p, level, actors, materials):
+def _mesh_actors(p, level, actors, materials, physical_material):
     """Meshes and what's placed with them. Returns the actors' references."""
-    stored, surfaces = {}, {}
-    taken = {placed.mesh.name.lower() for placed in actors} | {
-        piece.name.lower() for placed in actors for piece in placed.pieces} | p.assets()
+    stored = {}
 
     def store(mesh):
         """Each mesh once, however often it's placed."""
@@ -669,27 +701,6 @@ def _mesh_actors(p, level, actors, materials):
                 "UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision") if mesh.solid],
                 native, [bulk_at])
         return stored[id(mesh)]
-
-    def physical_material(surface, heavy):
-        """`surface` can be None for something heavy. What the game itself added to these is a second object inside."""
-        if (id(surface), heavy) not in surfaces:
-            base = "KActor" if not surface else f"{surface.name}_KActor" if heavy else surface.name
-            name, number = base, 1
-            while name.lower() in taken:
-                name, number = f"{base}_{number}", number + 1
-            taken.add(name.lower())
-            ref = surfaces[id(surface), heavy] = p.export(p.class_("Engine", "PhysicalMaterial"), 0, name, ASSET)
-            own = p.export(p.class_("tagame", "PhysicalMaterialProperty_TA"), ref,
-                           "PhysicalMaterialProperty_TA_0", ASSET)
-            weight = [p.float("Friction", 0.1), *(p.float(n, 1e11) for n in (
-                "Density", "AngularDamping", "LinearDamping"))] if heavy else []
-            p.fill_object(ref, [*weight, p.object("PhysicalMaterialProperty", own)])
-            made, usual = surface or Surface(""), Surface("")
-            p.fill_object(own, [write(name, getattr(made, field)) for write, name, field in (
-                (p.float, "TireFrictionScale", "tire_friction"), (p.name_, "AkSwitchValue", "sound"),
-                (p.bool, "bStickyWheels", "sticky"), (p.bool, "bConsiderForGround", "ground"),
-                (p.float, "GroundToleranceZ", "ground_tolerance")) if getattr(made, field) != getattr(usual, field)])
-        return surfaces[id(surface), heavy]
 
     refs = [p.export(p.class_(MESH_ACTORS[placed.kind], placed.kind), level, f"{placed.kind}_{i}", ACTOR)
             for i, placed in enumerate(actors)]
@@ -1047,10 +1058,11 @@ def write_map(m):
     materials = _materials(p, [material for placed in m.actors for material in placed.materials]
                            + [boost.material for boost in m.boosts])
 
-    mesh_actors = _mesh_actors(p, level, m.actors, materials)
+    physical_material = _physical_materials(p, m.actors)
+    mesh_actors = _mesh_actors(p, level, m.actors, materials, physical_material)
     goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
     boosts = _boosts(p, level, m.boosts, materials)
-    volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals))
+    volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)
 
     cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
     levels = _streamed_levels(p, world, m.levels)

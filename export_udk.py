@@ -481,11 +481,12 @@ def _is_box(obj):
                for polygon in obj.data.polygons for i in polygon.vertices)
 
 
-def _volume(obj, marker, matrix, scale):
+def _volume(obj, marker, matrix, scale, surface):
     """The udk.Volume. Objects in its settings are Blender's."""
     settings, values = obj.original.rlmm, []
-    if marker == BLOCKING_VOLUME:
-        pass                                                    # its channel belongs to the brush
+    solid = marker == BLOCKING_VOLUME
+    if solid:
+        pass                                                    # what it has belongs to the brush
     elif marker == DYNAMIC_TRIGGER_VOLUME:
         values = [("bEnabled", "bool", settings.trigger_enabled)]
     elif marker == GRAVITY_VOLUME:
@@ -509,7 +510,7 @@ def _volume(obj, marker, matrix, scale):
                   ("Settings", {"struct": "PostProcessSettings"}, [*switches, *changed]),
                   ("bEnabled", "bool", settings.look_enabled)]
     return udk.Volume(VOLUMES[marker], *_box(obj, matrix, scale)[1], values,
-                      settings.blocking_channel if marker == BLOCKING_VOLUME else None)
+                      settings.blocking_channel if solid else None, surface if solid else None)
 
 
 def _goal(obj, matrix, scale, orientation, direction):
@@ -543,7 +544,7 @@ def _surface(material, taken):
     return udk.Surface(
         _identifier(material.name, taken), material.sticky_wheels, material.consider_for_ground,
         round(material.ground_tolerance_z, 6), round(material.tire_friction_scale, 6),
-        material.ak_switch_value.strip() if material.ak_switch_value.isascii() else "")
+        material.ak_switch_value.strip() if material.ak_switch_value.isascii() else "", round(material.friction, 6))
 
 
 def _mesh_actor(marker, settings, surface):
@@ -642,6 +643,11 @@ def scene_to_map(context, name):
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
         source = instance.parent.original if instance.is_instance else None
+        if (physical := settings.physical_material) not in surfaces:
+            surfaces[physical] = _surface(physical, taken)
+            if not physical.ak_switch_value.isascii():
+                warnings.append(f"{physical.name}: an Ak Switch Value can only have plain letters, left out")
+        surface = surfaces[physical]
         before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures
         counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
@@ -665,7 +671,7 @@ def scene_to_map(context, name):
             if marker == GOAL:
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
             elif marker in VOLUMES:
-                volumes.append(_volume(obj, marker, matrix, scale))
+                volumes.append(_volume(obj, marker, matrix, scale, surface))
                 if not _is_box(obj):
                     warnings.append(f"{obj.name}: volumes can only be boxes, exported as the box around it")
             else:
@@ -686,11 +692,6 @@ def scene_to_map(context, name):
             elif light := _light(obj, matrix, scale):
                 lights.append(light)
         elif obj.type == 'MESH':                                # curves, text and such come up as meshes too
-            if (physical := settings.physical_material) not in surfaces:
-                surfaces[physical] = _surface(physical, taken)
-                if not physical.ak_switch_value.isascii():
-                    warnings.append(f"{physical.name}: an Ak Switch Value can only have plain letters, left out")
-            surface = surfaces[physical]
             traits = _mesh_actor(marker, settings, surface)
             follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
             solid = "heavy" if follow else "convex" if marker else ""

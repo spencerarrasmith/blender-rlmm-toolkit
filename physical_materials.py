@@ -38,6 +38,10 @@ class RLMM_PhysicalMaterial(bpy.types.NodeTree):
         name="Ground Tolerance Z", description="How level a surface has to be to count as the ground, as the Z of its "
                                                "normal: 1 is flat, 0 is a wall. 0.96 allows a slope of about 16 "
                                                "degrees", min=0.0, max=1.0, precision=3, step=1, default=0.96)
+    friction: FloatProperty(
+        name="Friction", description="How much this slows down what slides over it. The game uses 0.5 for ice and "
+                                     "snow, and 1 for most other surfaces such as grass", min=0.0, soft_max=1.0,
+        precision=2, step=5, default=0.7)
     tire_friction_scale: FloatProperty(
         name="Tire Friction Scale", description="How much grip tires have, compared to normal. Newer class files of "
                                                 "the game don't have this setting, so it may not do anything",
@@ -83,6 +87,7 @@ def draw(layout, settings):
     row = column.row()
     row.active = material.consider_for_ground
     row.prop(material, "ground_tolerance_z")
+    column.prop(material, "friction")
     column.prop(material, "tire_friction_scale")
     column.prop(material, "ak_switch_value")
 

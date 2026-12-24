@@ -642,7 +642,7 @@ class RLMM_KismetTree(bpy.types.NodeTree):
     """What happens in the map, and when: Kismet, as in UDK"""
     bl_idname = TREE
     bl_label = "Kismet"
-    bl_icon = 'EVENT_K'                 # has to be one of Blender's own
+    bl_icon = 'COLORSET_03_VEC'         # has to be one of Blender's own, and few of those are green
 
     @classmethod
     def valid_socket_type(cls, socket_type):
