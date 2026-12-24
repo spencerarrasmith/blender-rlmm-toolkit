@@ -913,7 +913,18 @@ def _kismet(p, outer, nodes, names, refer, refs):
     for node, ref in zip(nodes, own):
         inside = _kismet(p, ref, node.nodes, {}, refer, refs)
         (x, y), most = node.location, max(len(node.inputs), len(node.outputs), 1)
-        props = [p.setting(*setting, refer) for setting in node.settings]
+        props = []
+        for name, kind, value in node.settings:
+            wanted = kind.get("object") if isinstance(kind, dict) else ""
+            if wanted == "ParticleSystemComponent" and getattr(value, "kind", "") == "ParticleSystem":
+                # The effect itself, which needs a component around it
+                part = p.export(p.class_("Engine", "ParticleSystemComponent"), ref, "ParticleSystemComponent_0", INNER,
+                                p.asset("Engine", ("Engine", "ParticleSystemComponent",
+                                                   "Default__ParticleSystemComponent")))
+                p.fill_component(part, [p.object("Template", refer(value)), p.object("ReplacementPrimitive", 0)])
+                props.append(p.object(name, part))
+            else:
+                props.append(p.setting(name, kind, value, refer))
         if node.title:
             props.append(p.string("ObjName", node.title))
         if node.inputs:

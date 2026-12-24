@@ -172,10 +172,15 @@ def _new_group(name, annotations):
 def _struct(name):
     if name not in _items:
         annotations = {}
-        for field in _DATA["structs"][name]:
+        for field in struct_fields(name):
             annotations.update(_properties(field["name"], field["type"], update=_on_change))
         _items[name] = _new_group(f"RLMM_KismetStruct_{name}", annotations)
     return _items[name]
+
+
+def struct_fields(name):
+    """[{"name", "type"}] of a struct."""
+    return _DATA["structs"][name]
 
 
 def _item(kind):
@@ -203,7 +208,7 @@ def _set_default(owner, name, kind, default):
 
 
 def _set_fields(group, struct, values):
-    for field in _DATA["structs"][struct]:
+    for field in struct_fields(struct):
         value, kind = (values or {}).get(field["name"]), field["type"]
         if isinstance(kind, dict) and ("array" in kind or "struct" in kind):
             _set_default(group, field["name"], kind, value)
@@ -246,7 +251,7 @@ def _draw_setting(layout, owner, name, kind, path, text=None):
 
 
 def _draw_fields(layout, group, struct, path):
-    for field in _DATA["structs"][struct]:
+    for field in struct_fields(struct):
         _draw_setting(layout, group, field["name"], field["type"], path + field["name"])
 
 
@@ -262,7 +267,7 @@ class _NodeOperator:
     @staticmethod
     def node(context):
         node = getattr(context, "kismet_node", None) or getattr(context, "active_node", None)
-        return node if isinstance(node, _KismetNode) else None
+        return node if isinstance(node, KismetNode) else None
 
     @classmethod
     def poll(cls, context):
@@ -351,7 +356,7 @@ class RLMM_KismetEvent(_Socket, bpy.types.NodeSocket):
 
 # ------------------------------------------------------------------ nodes
 
-class _KismetNode:
+class KismetNode:
     """What all nodes have in common. A class for each is made from this in _make_nodes()."""
     udk_class = ""
 
@@ -430,9 +435,9 @@ class _KismetNode:
         new = self.add_variable({"name": socket.name, "type": socket.expected, "property": socket.setting,
                                  "writes": socket.writes, "hidden": socket.hide}, output)
         for node in others:
-            if output and isinstance(node, _KismetNode) and ASSIGN in node.inputs:
+            if output and isinstance(node, KismetNode) and ASSIGN in node.inputs:
                 links.new(new, node.inputs[ASSIGN])
-            elif not output and isinstance(node, _KismetNode) and VALUE in node.outputs:
+            elif not output and isinstance(node, KismetNode) and VALUE in node.outputs:
                 links.new(node.outputs[VALUE], new)
         (self.outputs if socket.is_output else self.inputs).remove(socket)
 
@@ -552,7 +557,7 @@ def _match(sockets, names, add, rename=False):
             sockets.move(at, i)
 
 
-class _SequenceNode(_KismetNode):
+class _SequenceNode(KismetNode):
     """A sequence within a sequence. Its connectors are the Sequence Activated events, Finish Sequence actions and
     External Variables inside."""
 
@@ -607,7 +612,7 @@ class _SequenceNode(_KismetNode):
 
 def _on_change(self, context):
     """A setting changed that connectors may depend on."""
-    if isinstance(self, _KismetNode):
+    if isinstance(self, KismetNode):
         self.sync()
     _tidy_soon()
 
@@ -629,7 +634,7 @@ def _make_nodes():
                                                                       "trigger. Not all events need one")
         if name == SEQUENCE:
             annotations["sequence"] = PointerProperty(type=bpy.types.NodeTree, poll=_is_kismet)
-        base = _SequenceNode if name == SEQUENCE else _KismetNode
+        base = _SequenceNode if name == SEQUENCE else KismetNode
         classes.append(type(PREFIX + name, (base, bpy.types.Node), {
             "bl_idname": PREFIX + name, "bl_label": data["title"], "bl_description": f"{name}, from {data['package']}",
             "udk_class": name, "__annotations__": annotations}))
@@ -668,7 +673,7 @@ def _fits(start, end):
     if start.bl_idname != RLMM_KismetVariable.__name__:
         return True
     held = [socket for socket in (start, end)
-            if isinstance(socket.node, _KismetNode) and socket.node.data["kind"] == "Variable"]
+            if isinstance(socket.node, KismetNode) and socket.node.data["kind"] == "Variable"]
     if len(held) != 1:                                                  # always a variable and a node that uses it
         return False
     given = getattr(held[0].node, "ExpectedType", held[0].expected)     # some stand for another variable
@@ -706,7 +711,7 @@ def _upgrade(*_):
     for tree in bpy.data.node_groups:
         if tree.bl_idname != TREE or tree.library:
             continue
-        nodes = [node for node in tree.nodes if isinstance(node, _KismetNode)]
+        nodes = [node for node in tree.nodes if isinstance(node, KismetNode)]
         for node in nodes:
             if node.data["kind"] == "Variable" and node.udk_class not in _FIXED and ASSIGN not in node.inputs:
                 node.add_variable({"name": ASSIGN, "type": node.udk_class})
@@ -758,7 +763,7 @@ class _Export:
 
     def fields(self, group, struct, path):
         return {field["name"]: self.plain(group, field["name"], field["type"], path)
-                for field in _DATA["structs"][struct]}
+                for field in struct_fields(struct)}
 
     def resolve(self, kind, value, path):
         """The same value as udk_package takes it, with what objects and references stand for."""
@@ -768,7 +773,7 @@ class _Export:
             return [self.resolve(kind["array"], item, path) for item in value]
         if "struct" in kind:
             return [(field["name"], field["type"], self.resolve(field["type"], value[field["name"]], path))
-                    for field in _DATA["structs"][kind["struct"]]]
+                    for field in struct_fields(kind["struct"])]
         if isinstance(value, bpy.types.ID):
             if value not in self.placed:
                 self.missing.add(value.name)
@@ -811,7 +816,7 @@ class _Export:
                 made[node] = udk.KismetNode("SequenceFrame", location=(int(x), int(-y)), settings=[
                     ("SizeX", "int", int(node.width)), ("SizeY", "int", int(node.height)),
                     ("bDrawBox", "bool", True), ("ObjComment", "string", node.label)])
-            elif isinstance(node, _KismetNode):
+            elif isinstance(node, KismetNode):
                 data = node.data
                 item = made[node] = udk.KismetNode(
                     node.udk_class, _package(node.udk_class), data["version"], location=(int(x), int(-y)),
@@ -830,7 +835,7 @@ class _Export:
             for start in linked.get(socket, ()):
                 yield from (origin for origin in _origins(start) if origin.node in made)
         for node, item in made.items():
-            if not isinstance(node, _KismetNode):
+            if not isinstance(node, KismetNode):
                 continue
             impulses = [s for s in node.inputs if s.bl_idname == RLMM_KismetImpulse.__name__]
             for i, socket in enumerate(impulses):
@@ -1026,7 +1031,7 @@ class RLMM_MT_kismet_expose(bpy.types.Menu):
 
 # ------------------------------------------------------------------ menus
 
-def _shows_kismet(context):
+def shows_kismet(context):
     return getattr(context.space_data, "tree_type", "") == TREE
 
 
@@ -1074,7 +1079,7 @@ def _make_menus():
 
 
 def _draw_add_menu(self, context):
-    if not _shows_kismet(context):
+    if not shows_kismet(context):
         return
     layout = self.layout
     if context.object:
@@ -1092,7 +1097,7 @@ def _draw_add_menu(self, context):
 
 
 def _draw_context_menu(self, context):
-    if _shows_kismet(context) and _NodeOperator.node(context):
+    if shows_kismet(context) and _NodeOperator.node(context):
         self.layout.separator()
         self.layout.menu(RLMM_MT_kismet_expose.__name__)
 
@@ -1100,6 +1105,7 @@ def _draw_context_menu(self, context):
 # ------------------------------------------------------------------ registration
 
 _node_classes = _make_nodes()
+IN_EDITOR = {cls.udk_class for cls in _node_classes}
 _menus = _make_menus()
 _classes = (*_groups, RLMM_KismetImpulse, RLMM_KismetVariable, RLMM_KismetEvent, RLMM_KismetTree, *_node_classes,
             RLMM_OT_kismet_list, RLMM_OT_kismet_open, RLMM_OT_kismet_expose, RLMM_OT_kismet_unexpose,
