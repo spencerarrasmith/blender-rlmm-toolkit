@@ -2,7 +2,7 @@
 """The "RLMM Toolkit" tab in the 3D viewport's sidebar (press N)."""
 import bpy
 
-from .export_udk import RLMM_OT_export_udk
+from .export_udk import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
 
 
 class _SidebarPanel:
@@ -86,7 +86,14 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
     bl_label = "Export"
 
     def draw(self, context):
-        self.layout.operator(RLMM_OT_export_udk.bl_idname, text="Export .udk", icon='EXPORT')
+        layout, last = self.layout, last_export(context.scene)
+        column = layout.column(align=True)
+        column.operator(RLMM_OT_export_udk.bl_idname, text="Export .udk", icon='EXPORT')
+        column.operator(RLMM_OT_export_again.bl_idname, icon='FILE_REFRESH',
+                        text=f"Export Again to {last[0].name}" if last else "Export Again")
+        column = layout.column()
+        column.label(text="Also Copy To:")
+        column.prop(context.preferences.addons[__package__].preferences, "copy_folder", text="")
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,

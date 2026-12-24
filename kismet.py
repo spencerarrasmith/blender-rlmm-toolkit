@@ -923,15 +923,15 @@ def _follow(pairs, y):
     return nodes
 
 
-def to_udk(placed, followers=()):
+def to_udk(placed, followers=(), own=True):
     """All of the file's Kismet as (udk_classes.KismetNodes, warnings). `placed`: {object: what it is in the map}.
-    followers: (what moves, where to) of things that should keep up with others.
+    followers: (what moves, where to) of things that should keep up with others. own: whether to include the trees
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
     _upgrade()
     tidy()
-    trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes]
+    trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes and own]
     nested = {node.sequence for tree in trees for node in tree.nodes if isinstance(node, _SequenceNode)}
     trees = [tree for tree in trees if tree not in nested]
     export, nodes = _Export(placed), []

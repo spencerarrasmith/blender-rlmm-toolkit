@@ -990,9 +990,9 @@ def write_map(m):
         return ref
 
     spawns = [p.export(game("PlayerStart_TA"), level, f"PlayerStart_TA_{i}", ACTOR) for i in range(len(m.spawns))]
-    pylon = p.export(game("Pylon_Soccar_TA"), level, "Pylon_Soccar_TA_0", ACTOR)
+    pylon = p.export(game("Pylon_Soccar_TA"), level, "Pylon_Soccar_TA_0", ACTOR) if m.pylon else 0
     points, path_nodes = _points(p, level, m.points, pylon)
-    chain = [*spawns, *path_nodes, pylon]
+    chain = [*spawns, *path_nodes, pylon]               # 0 if there is none, which also ends it
     for i, (spawn, placed) in enumerate(zip(spawns, m.spawns)):
         cylinder = helper(spawn, "PlayerStart_TA", "CylinderComponent", f"CylinderComponent_{i}",
                           "CollisionCylinder", INNER)
@@ -1003,23 +1003,24 @@ def write_map(m):
             p.vector("Location", placed.location), p.rotator("Rotation", placed.rotation),
             p.name_("Tag", "PlayerStart_TA"), p.object("CollisionComponent", cylinder)])
 
-    cylinder = helper(pylon, "Pylon_Soccar_TA", "CylinderComponent", f"CylinderComponent_{len(spawns)}",
-                      "CollisionCylinder", INNER)
-    preview = helper(pylon, "Pylon_Soccar_TA", "DrawPylonRadiusComponent", "DrawPylonRadiusComponent_0",
-                     "DrawPylonRadius0", EDITOR_INNER, p.float("SphereRadius", 2048.0))
-    rendering = helper(pylon, "Pylon_Soccar_TA", "NavMeshRenderingComponent", "NavMeshRenderingComponent_0",
-                       "NavMeshRenderer", EDITOR_INNER)
-    x, y, z = m.pylon.location
-    p.fill_actor(pylon, [
-        # Orientation and center as in maps that are known to work
-        p.rotator("FieldOrientation", (0, 16384, 0)), p.vector("FieldSize", m.pylon.field_size),
-        p.vector("FieldExtent", m.pylon.field_extent), p.vector("FieldCenter", (x, y, z + 47.0)),
-        p.objects("SpawnPoints", spawns), p.object("PylonRadiusPreview", preview),
-        p.object("RenderingComp", rendering), p.byte("NavMeshGenerator", 1), p.bool("bPathsChanged", True),
-        p.object("CylinderComponent", cylinder), p.guid("NavGuid"), p.vector("Location", m.pylon.location),
-        p.vector("DrawScale3D", (4.883315, 4.919111, 1.305626)),
-        p.name_("Tag", "Pylon_Soccar_TA"), p.object("CollisionComponent", cylinder)],
-        pack("<2i", 0, 0))                                              # no navigation mesh
+    if pylon:
+        cylinder = helper(pylon, "Pylon_Soccar_TA", "CylinderComponent", f"CylinderComponent_{len(spawns)}",
+                          "CollisionCylinder", INNER)
+        preview = helper(pylon, "Pylon_Soccar_TA", "DrawPylonRadiusComponent", "DrawPylonRadiusComponent_0",
+                         "DrawPylonRadius0", EDITOR_INNER, p.float("SphereRadius", 2048.0))
+        rendering = helper(pylon, "Pylon_Soccar_TA", "NavMeshRenderingComponent", "NavMeshRenderingComponent_0",
+                           "NavMeshRenderer", EDITOR_INNER)
+        x, y, z = m.pylon.location
+        p.fill_actor(pylon, [
+            # Orientation and center as in maps that are known to work
+            p.rotator("FieldOrientation", (0, 16384, 0)), p.vector("FieldSize", m.pylon.field_size),
+            p.vector("FieldExtent", m.pylon.field_extent), p.vector("FieldCenter", (x, y, z + 47.0)),
+            p.objects("SpawnPoints", spawns), p.object("PylonRadiusPreview", preview),
+            p.object("RenderingComp", rendering), p.byte("NavMeshGenerator", 1), p.bool("bPathsChanged", True),
+            p.object("CylinderComponent", cylinder), p.guid("NavGuid"), p.vector("Location", m.pylon.location),
+            p.vector("DrawScale3D", (4.883315, 4.919111, 1.305626)),
+            p.name_("Tag", "Pylon_Soccar_TA"), p.object("CollisionComponent", cylinder)],
+            pack("<2i", 0, 0))                                          # no navigation mesh
 
     # Lights
     lights = []
@@ -1080,7 +1081,7 @@ def write_map(m):
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     # Kismet comes last, because it refers to all of the above
     placed = {id(item): ref for items, refs in (
-        (m.spawns, spawns), ([m.pylon], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
+        (m.spawns, spawns), ([m.pylon] if pylon else [], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
         (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
         (m.cameras, cameras), (m.captures, captures))
         for item, ref in zip(items, refs)}
@@ -1093,8 +1094,9 @@ def write_map(m):
     fill_volumes(refer)
     nodes = _kismet(p, sequence, m.kismet, {}, refer, {})
     p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
-    actors = [info, brush, *spawns, pylon, *points, *goals, *volumes, *boosts, *lights, *cameras, *captures,
-              *mesh_actors]                                             # the first two have fixed places
+    route = [ref for ref in chain if ref] or [0]
+    actors = [info, brush, *spawns, *([pylon] if pylon else []), *points, *goals, *volumes, *boosts, *lights,
+              *cameras, *captures, *mesh_actors]                        # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL
@@ -1102,7 +1104,7 @@ def write_map(m):
         pack("<2i", 0, 0), pack("<5i", 16, 0, 0, 12, 0),                # texture streaming, unknown: empty
         # Cooked PhysX collision: empty, the game builds it from the meshes when the map loads
         pack("<2i", 1, 0), pack("<4i", 0, 0, 0, 0), pack("<2i", 0, PHYSX_DATA_VERSION), pack("<3i", 0, 0, 0),
-        pack("<6i", spawns[0], pylon, 0, 0, pylon, pylon),              # navigation, cover and pylon lists
+        pack("<6i", route[0], route[-1], 0, 0, pylon, pylon),           # navigation, cover and pylon lists
         bytes(16), bytes(4), bytes(73)]))                               # cross-level links, baked lighting: none
     p.fill_object(world, native=pack("<2i", level, 0) + pack("<3f3if", 0, 0, 1000, 0, 0, 0, 10000) * 4 + bytes(8))
     return p.to_bytes()

@@ -5,15 +5,16 @@ Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated 
 also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
 """
 import hashlib
+import json
 import math
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import bmesh
 import bpy
 import numpy as np
-from bpy.props import StringProperty
+from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
@@ -22,7 +23,7 @@ from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PIL
                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
                           POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
 from .settings import LOOKS
-from .udk_definitions import (LIGHTING_CHANNELS, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
+from .udk_definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
                               POST_PROCESS_SWITCHES, TEXTURE)
 
 UNITS_PER_METER = 100.0
@@ -43,6 +44,30 @@ FLAT_DEPTH = 64.0               # how thick the convex collision of something fl
 HULL_DIRECTIONS = 128           # PhysX allows no more than 256 corners and sides
 CAR_FLOOR_SCALE = 1.0625        # the floor for cars is a bit larger than the tile, to leave no gaps
 LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
+# What can be left out of an export: its name in code, label, icon, and what's in it
+COMPONENTS = [
+    ("meshes", "Meshes", 'MESH_DATA', "StaticMeshActors, and the DynamicMeshActors of their materials"),
+    ("actors", "Actors", 'OBJECT_DATA', "InterpActors, CarDemoActors and Dropshot Tiles"),
+    ("materials", "Materials", 'MATERIAL', "Materials and their textures. Without them, exporting is a lot faster"),
+    ("gameplay", "Gameplay", 'USER', "The Pylon and Player Spawns. Only leave them out for levels that others stream"),
+    ("boosts", "Boosts", 'MESH_CAPSULE', "Boost Pads and Boost Pills"),
+    ("volumes", "Volumes", 'MOD_WIREFRAME', "Goals, with the points they refer to, and all other volumes"),
+    ("logic", "Logic", 'EMPTY_SINGLE_ARROW', "Points In Space and Dynamic PathNodes"),
+    ("lights", "Lights", 'LIGHT', "Lights and SwagLights"),
+    ("cameras", "Cameras", 'CAMERA_DATA', "CameraActors and SceneCaptureCubeMapActors"),
+    ("kismet", "Kismet", 'NODETREE', "The Kismet trees. What Generate KActor needs is part of Actors"),
+    ("levels", "Streamed Levels", 'WORLD', "The list of levels in the sidebar")]
+EVERYTHING = frozenset(name for name, *_ in COMPONENTS)
+
+
+@dataclass(frozen=True)
+class Options:
+    """What to export and how."""
+    components: frozenset = EVERYTHING
+    selected: bool = False              # only selected objects
+    collection: bool = False            # only what's in the active collection
+    resize_textures: bool = True        # to a power of two
+    texture_limit: int = MAX_TEXTURE_SIZE
 
 
 class ExportError(Exception):
@@ -266,10 +291,12 @@ class _Materials:
     """Converts Blender materials, each once, and remembers what couldn't be exported."""
     encoded = {}                        # the textures of the last export, by what they were made from
 
-    def __init__(self, taken):
+    def __init__(self, taken, options):
+        self.enabled = "materials" in options.components
+        self.resize, self.limit = options.resize_textures, options.texture_limit
         self.taken, self.converted, self.plain, self.unusable = taken, {}, set(), set()
         self.textures, self.used, self.unreadable, self.resized = {}, {}, set(), set()
-        self.unnamed = set()
+        self.unnamed, self.kept = set(), set()
 
     @staticmethod
     def shown(obj, sections):
@@ -280,6 +307,8 @@ class _Materials:
 
     def of(self, obj, sections):
         """The same as udk.Materials."""
+        if not self.enabled:
+            return [None] * len(sections)
         shown = self.shown(obj, sections)
         self.plain.update(material.name for material in shown
                           if material and not self.convert(material) and not materials.is_dummy(material))
@@ -288,7 +317,7 @@ class _Materials:
     def of_boost(self, obj, marker):
         """The udk.Material or udk.GameMaterial of a boost. One without either looks as usual."""
         slots = obj.material_slots
-        own = self.convert(slots[0].material.original) if slots and slots[0].material else None
+        own = self.convert(slots[0].material.original) if self.enabled and slots and slots[0].material else None
         return own or materials.parse_reference(BOOST_MATERIALS[marker])
 
     def convert(self, material):
@@ -334,12 +363,18 @@ class _Materials:
             picture, srgb = picture.copy(), False
             picture[:, :, 1] = 255 - picture[:, :, 1]
         mipmaps = not image.rlmm.no_mipmaps
-        key = hashlib.md5(np.ascontiguousarray(picture)).digest(), picture.shape, srgb, normal, mipmaps
-        result = self.encoded.get(key) or textures.texture("", picture, srgb, normal, mipmaps)
+        key = hashlib.md5(np.ascontiguousarray(picture)).digest(), picture.shape, srgb, normal, mipmaps, \
+            self.resize, self.limit
+        result = self.encoded.get(key) or textures.texture(
+            "", picture, srgb, normal, mipmaps, self.resize, self.limit)
         result = replace(result, name=_identifier(image.name.rpartition(".")[0] or image.name, self.taken))
         self.used[key] = result
-        if (result.width, result.height) != tuple(image.size):
+        limited = self.limit < MAX_TEXTURE_SIZE and \
+            (result.width, result.height) == tuple(min(side, self.limit) for side in image.size)
+        if (result.width, result.height) != tuple(image.size) and not limited:      # that is no surprise
             self.resized.add(f"{image.name} ({image.size[0]} x {image.size[1]} to {result.width} x {result.height})")
+        elif not limited and textures.texture_size(*image.size) != tuple(image.size):
+            self.kept.add(f"{image.name} ({image.size[0]} x {image.size[1]})")
         return result
 
     def finish(self):
@@ -359,6 +394,8 @@ class _Materials:
             yield "Images that can't be read, exported as a plain color: " + ", ".join(sorted(self.unreadable))
         if self.resized:
             yield "Images resized to a power of two: " + ", ".join(sorted(self.resized))
+        if self.kept:
+            yield "Images that aren't a power of two, exported without mipmaps: " + ", ".join(sorted(self.kept))
 
 
 # ------------------------------------------------------------------ lights
@@ -614,8 +651,35 @@ def _streamed_levels(levels, scale):
 
 # ------------------------------------------------------------------ scene
 
-def scene_to_map(context, name):
-    """Everything visible in the view layer. Returns (udk.Map, warnings)."""
+def _component(obj, marker):
+    """Which of the COMPONENTS an object belongs to. None for what isn't exported."""
+    if marker:
+        return "gameplay" if marker in (PLAYER_SPAWN, PYLON) else "boosts" if marker in BOOSTS else \
+            "volumes" if marker in (GOAL, *VOLUMES) else {
+                POINT_IN_SPACE: "logic", PATH_NODE: "logic", SWAG_LIGHT: "lights", CUBE_CAPTURE: "cameras",
+                DROPSHOT_TILE: "actors"}.get(marker)
+    if obj.type == 'MESH':                                      # curves, text and such come up as meshes too
+        return "actors" if obj.original.rlmm.actor_type in {'InterpActor', 'CarDemoActor_TA'} else "meshes"
+    return {'LIGHT': "lights", 'CAMERA': "cameras"}.get(obj.type)
+
+
+def _within_limits(context, options):
+    """A function that tells whether an object instance is part of what the options limit the export to."""
+    layer = context.view_layer
+    if options.selected and not layer.objects.selected:
+        raise ExportError("Nothing is selected, and Limit To Selected Objects is on")
+    members = set(layer.active_layer_collection.collection.all_objects) if options.collection else ()
+
+    def check(instance):
+        obj = (instance.parent if instance.is_instance else instance.object).original
+        return (not options.selected or obj.select_get(view_layer=layer)) and \
+            (not options.collection or obj in members)
+    return check
+
+
+def scene_to_map(context, name, options=Options()):
+    """Everything visible in the view layer that the options ask for. Returns (udk.Map, warnings)."""
+    components, within_limits = options.components, _within_limits(context, options)
     for obj in context.objects_in_mode:
         obj.update_from_editmode()
     materials.apply_choices()
@@ -628,10 +692,11 @@ def scene_to_map(context, name):
     placed = {}                         # {object: what it is in the map}, for Kismet
     floor_actors = []                   # what cars drive on when a tile is gone
     kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
+    spare = set()                       # the ids of points that are only exported if a goal needs them
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush"}
     surfaces = {None: None}             # {physical material: udk.Surface}
-    looks = _Materials(taken)
+    looks = _Materials(taken, options)
 
     depsgraph = context.evaluated_depsgraph_get()
     for instance in depsgraph.object_instances:
@@ -639,6 +704,10 @@ def scene_to_map(context, name):
         if not instance.show_self:
             continue
         marker = obj.original.get(TYPE_KEY)
+        component = _component(obj, marker)
+        wanted = component in components and within_limits(instance)
+        if not wanted and component != "logic":
+            continue
         location = _mirror(matrix.translation) * scale
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
@@ -662,6 +731,8 @@ def scene_to_map(context, name):
         elif marker in (POINT_IN_SPACE, PATH_NODE):
             point = points[source, obj.original] = _point(matrix.translation, turn, scale)
             point.moves = marker == PATH_NODE
+            if not wanted:
+                spare.add(id(point))
         elif marker in (GOAL, *BOOSTS, *VOLUMES):
             if min(abs(s) for s in matrix.to_scale()) < 1e-6:
                 warnings.append(f"{obj.name}: scaled to nothing, skipped")
@@ -691,7 +762,7 @@ def scene_to_map(context, name):
                 warnings.append(f"{obj.name}: {obj.data.type.title()} lights have no Unreal equivalent, skipped")
             elif light := _light(obj, matrix, scale):
                 lights.append(light)
-        elif obj.type == 'MESH':                                # curves, text and such come up as meshes too
+        elif obj.type == 'MESH':
             traits = _mesh_actor(marker, settings, surface)
             follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
             solid = "heavy" if follow else "convex" if marker else ""
@@ -719,7 +790,8 @@ def scene_to_map(context, name):
             made = [udk.MeshActor(mesh, *placing, materials=looks.of(obj, sections), **traits)
                     for mesh, sections in meshes]
             reactors = [actor for mesh, sections in meshes
-                        for actor in _ball_reactors(obj, mesh, sections, placing, looks, shared, taken)]
+                        for actor in _ball_reactors(obj, mesh, sections, placing, looks, shared, taken)] \
+                if looks.enabled else []
             if "kind" not in traits:
                 made += reactors
             elif reactors:
@@ -762,6 +834,9 @@ def scene_to_map(context, name):
             placed[obj] = goal
         made_points += new_points
 
+    spare -= {id(point) for goal in goals for point in (goal.orientation, goal.direction)}
+    placed = {obj: item for obj, item in placed.items() if id(item) not in spare}
+
     _finish_tiles(tiles, scale, taken)
     for volume in volumes:
         for i, (name, kind, value) in enumerate(volume.settings):
@@ -770,52 +845,166 @@ def scene_to_map(context, name):
                     warnings.append(f"The force of a volume goes by {value.name}, which isn't in the map")
                 volume.settings[i] = name, kind, placed.get(value)
 
-    if len(pylons) != 1:
-        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} "
-                          "(Add > RLMM Toolkit > Gameplay > Pylon)")
-    if not spawns:
-        raise ExportError("A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn)")
+    playable = "gameplay" in components
+    advice = ". For a level that others stream, switch off Gameplay" if options.selected or options.collection else ""
+    if playable and len(pylons) != 1:
+        raise ExportError(f"A map needs exactly one Pylon, this {'export' if advice else 'scene'} has {len(pylons)} "
+                          f"(Add > RLMM Toolkit > Gameplay > Pylon){advice}")
+    if playable and not spawns:
+        raise ExportError(f"A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn){advice}")
     warnings += looks.finish()
-    nodes, kismet_warnings = kismet.to_udk(placed, kactors)
+    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components)
     warnings += kismet_warnings
-    if not any(actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):
+    if playable and "meshes" in components and not any(
+            actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):
         warnings.append("There are no meshes to drive on")
-    if not lights:
+    if playable and "lights" in components and not lights:
         warnings.append("There are no lights, the map will be dark")
     world = context.scene.rlmm
-    all_points = [*points.values(), *made_points]
-    levels, level_warnings = _streamed_levels(world.streamed_levels, scale)
+    all_points = [*(point for point in points.values() if id(point) not in spare), *made_points]
+    levels, level_warnings = _streamed_levels(world.streamed_levels if "levels" in components else (), scale)
     warnings += level_warnings
     actors += [kactor for kactor, _ in kactors] + floor_actors
-    return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
+    world_settings = udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes, levels,
-        cameras, captures), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training)
+    return udk.Map(name, pylons[0] if pylons else None, spawns, actors, lights, all_points, goals, boosts,
+                   world_settings, volumes, nodes, levels, cameras, captures), warnings
 
 
-class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
-    """Export everything visible as a Rocket League map"""
-    bl_idname = "rlmm.export_udk"
-    bl_label = "Export UDK"
+def last_export(scene):
+    """The path and options of the scene's last export, or None."""
+    try:
+        options = json.loads(scene.rlmm.last_export)
+        path = Path(options.pop("path"))
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+    return (path, options) if path.suffix.lower() == ".udk" else None
 
-    filename_ext = ".udk"
-    filter_glob: StringProperty(default="*.udk", options={'HIDDEN'})
 
-    def execute(self, context):
-        path = Path(bpy.path.abspath(self.filepath))
+class _ExportOptions:
+    """The settings of an export as properties of an operator, and the export itself."""
+    use_selection: BoolProperty(
+        name="Selected Objects", description="Only export selected objects", default=False)
+    use_active_collection: BoolProperty(
+        name="Active Collection", description="Only export objects in the active collection and the ones inside it. "
+        "With Gameplay off, each collection can be a level of its own", default=False)
+    resize_textures: BoolProperty(
+        name="Resize Non-Power-of-2 Textures", description="Change each side of a texture to the nearest power of two. "
+        "Otherwise such textures keep their size, but have no mipmaps", default=True)
+    max_texture_size: EnumProperty(
+        name="Maximum Size", description="Larger textures are made smaller, which makes test maps faster to export",
+        items=[(str(size), str(size), "") for size in (512, 1024, 2048, 4096)], default=str(MAX_TEXTURE_SIZE))
+    __annotations__.update({f"export_{name}": BoolProperty(name=label, description=what, default=True)
+                            for name, label, _, what in COMPONENTS})
+    option_names = tuple(__annotations__)
+
+    def export(self, context, path):
+        options = Options(frozenset(name for name in EVERYTHING if getattr(self, f"export_{name}")),
+                          self.use_selection, self.use_active_collection, self.resize_textures,
+                          int(self.max_texture_size))
         try:
-            scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()))
+            scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()), options)
             data = udk_package.write_map(scene_map)
             path.write_bytes(data)
         except (ExportError, OSError) as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
+        summary = f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights, " \
+                  f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals, " \
+                  f"{len(scene_map.volumes)} volumes and {len(scene_map.boosts)} boosts to {path.name}"
+        limits = ["the selection"] * options.selected + ["the active collection"] * options.collection
+        if limits:
+            summary += f". Limited to {' and '.join(limits)}"
+        if left_out := [label for name, label, *_ in COMPONENTS if name not in options.components]:
+            summary += f". Left out: {', '.join(left_out)}"
+        if folder := context.preferences.addons[__package__].preferences.copy_folder:
+            copy = Path(bpy.path.abspath(folder), path.name)
+            try:
+                if copy.resolve() != path.resolve():
+                    copy.write_bytes(data)
+                    summary += f". Copied to {copy.parent}"
+            except OSError as error:
+                warnings.append(f"The map was exported, but couldn't be copied: {error}")
         for warning in dict.fromkeys(warnings):                 # each once
             self.report({'WARNING'}, warning)
-        self.report({'INFO'}, f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights, "
-                              f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals, "
-                              f"{len(scene_map.volumes)} volumes and {len(scene_map.boosts)} boosts to {path.name}")
+        self.report({'INFO'}, summary)
+        context.scene.rlmm.last_export = json.dumps(
+            {"path": str(path)} | {name: getattr(self, name) for name in self.option_names})
         return {'FINISHED'}
+
+
+class RLMM_OT_export_udk(_ExportOptions, bpy.types.Operator, ExportHelper):
+    """Export what's visible as a Rocket League map"""
+    bl_idname = "rlmm.export_udk"
+    bl_label = "Export UDK"
+    bl_options = {'UNDO', 'PRESET'}     # undo, because the scene remembers the export
+
+    filename_ext = ".udk"
+    filter_glob: StringProperty(default="*.udk", options={'HIDDEN'})
+    # ExportHelper's own would become part of presets
+    filepath: StringProperty(name="File Path", subtype='FILE_PATH', maxlen=1024, options={'HIDDEN', 'SKIP_PRESET'})
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        header, body = layout.panel("rlmm_export_include")
+        header.label(text="Include")
+        if body:
+            column = body.column(heading="Limit To")
+            column.prop(self, "use_selection")
+            column.prop(self, "use_active_collection")
+        header, body = layout.panel("rlmm_export_components")
+        header.label(text="Components")
+        if body:
+            body.use_property_split = False
+            grid = body.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+            for name, _, icon, _ in COMPONENTS:
+                grid.prop(self, f"export_{name}", toggle=True, icon=icon)
+        header, body = layout.panel("rlmm_export_textures")
+        header.label(text="Textures")
+        if body:
+            column = body.column()
+            column.use_property_split = False
+            column.prop(self, "resize_textures")
+            body.prop(self, "max_texture_size")
+        if folder := context.preferences.addons[__package__].preferences.copy_folder:
+            layout.label(text=f"Also copied to {folder}", icon='DUPLICATE')
+
+    def execute(self, context):
+        return self.export(context, Path(bpy.path.abspath(self.filepath)))
+
+
+class RLMM_OT_export_again(_ExportOptions, bpy.types.Operator):
+    """Export to the same file as last time, with the same options"""
+    bl_idname = "rlmm.export_again"
+    bl_label = "Export Again"
+
+    @classmethod
+    def poll(cls, context):
+        if last_export(context.scene):
+            return True
+        cls.poll_message_set("This scene hasn't been exported yet")
+        return False
+
+    @classmethod
+    def description(cls, context, properties):
+        last = last_export(context.scene)
+        return f"{cls.__doc__}" + (f":\n{last[0]}" if last else "")
+
+    def execute(self, context):
+        path, options = last_export(context.scene)
+        for name in self.option_names:
+            self.properties.property_unset(name)
+            try:
+                setattr(self, name, options[name])
+            except (KeyError, TypeError):                       # from another version: keep the default
+                pass
+        return self.export(context, path)
+
+
+_PRESETS = str(Path(__file__).parent / "assets")                 # Blender looks for a folder "presets" in it
 
 
 def _draw_menu_item(self, context):
@@ -824,9 +1013,13 @@ def _draw_menu_item(self, context):
 
 def register():
     bpy.utils.register_class(RLMM_OT_export_udk)
+    bpy.utils.register_class(RLMM_OT_export_again)
+    bpy.utils.register_preset_path(_PRESETS)
     bpy.types.TOPBAR_MT_file_export.append(_draw_menu_item)
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_export.remove(_draw_menu_item)
+    bpy.utils.unregister_preset_path(_PRESETS)
+    bpy.utils.unregister_class(RLMM_OT_export_again)
     bpy.utils.unregister_class(RLMM_OT_export_udk)

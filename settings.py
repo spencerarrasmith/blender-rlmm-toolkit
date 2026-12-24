@@ -96,6 +96,23 @@ class RLMM_StreamedLevel(bpy.types.PropertyGroup):
         subtype='EULER', unit='ROTATION', size=3, soft_min=-math.tau, soft_max=math.tau, step=100)
 
 
+def _changed(self, context):
+    context.preferences.is_dirty = True                         # or Blender may not save it
+
+
+class RLMM_Preferences(bpy.types.AddonPreferences):
+    """The same for all files, because it's about the computer and not the map."""
+    bl_idname = __package__
+
+    copy_folder: StringProperty(
+        name="Also Copy To", description="A second folder that gets a copy of every map you export, such as the one "
+                                         "your map loader reads from. Leave it empty for no copy",
+        subtype='DIR_PATH', update=_changed)
+
+    def draw(self, context):
+        self.layout.prop(self, "copy_folder")
+
+
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
     scene_shadows: FloatVectorProperty(
         name="Scene Shadows", description="Darkens the shadows of the whole picture. Higher values are darker",
@@ -123,6 +140,7 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
         subtype='DISTANCE', unit='LENGTH', default=-20.0)
     streamed_levels: CollectionProperty(type=RLMM_StreamedLevel)
     streamed_level_index: IntProperty(name="Streamed Level", description="The level whose settings are shown", min=0)
+    last_export: StringProperty(options={'HIDDEN'})             # JSON: its path and options, for exporting again
 
 
 class RLMM_ObjectSettings(bpy.types.PropertyGroup):
@@ -324,7 +342,8 @@ class RLMM_ImageSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_StreamedLevel, RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings, RLMM_ImageSettings)
+_classes = (RLMM_Preferences, RLMM_StreamedLevel, RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings,
+            RLMM_ImageSettings)
 
 
 def register():

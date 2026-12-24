@@ -31,9 +31,9 @@ _LINEAR = _to_linear(np.arange(256) / 255).astype(np.float32)
 
 # ------------------------------------------------------------------ sizes
 
-def texture_size(width, height):
-    """The nearest power of two for each side, within what a texture can be."""
-    return tuple(min(max(1 << round(float(np.log2(side))), 4), MAX_TEXTURE_SIZE) for side in (width, height))
+def texture_size(width, height, limit=MAX_TEXTURE_SIZE):
+    """The nearest power of two for each side, from 4 to `limit`, which has to be one too."""
+    return tuple(min(max(1 << round(float(np.log2(side))), 4), limit) for side in (width, height))
 
 
 def _halved(picture, axis):
@@ -152,9 +152,18 @@ def dxt1(picture):
 
 # ------------------------------------------------------------------ textures
 
-def texture(name, picture, srgb=True, normal=False, mipmaps=True):
-    """A picture as a udk_classes.Texture. Its size becomes a power of two."""
-    width, height = texture_size(picture.shape[1], picture.shape[0])
+def texture(name, picture, srgb=True, normal=False, mipmaps=True, resize=True, limit=MAX_TEXTURE_SIZE):
+    """A picture as a udk_classes.Texture. Its size becomes a power of two.
+
+    Without `resize`, other sizes stay as they are, if neither side is over `limit`. Those can't have mipmaps, and only
+    a multiple of 4 can be compressed."""
+    height, width = picture.shape[:2]
+    if (width, height) != texture_size(width, height) and not resize and max(width, height) <= limit:
+        if width % 4 == height % 4 == 0:
+            return Texture(name, width, height, "PF_DXT1", [(width, height, dxt1(picture))], srgb, normal, False)
+        pixels = np.dstack([picture[:, :, ::-1], np.full((height, width), 255, np.uint8)])
+        return Texture(name, width, height, "PF_A8R8G8B8", [(width, height, pixels.tobytes())], srgb, normal, False)
+    width, height = texture_size(width, height, limit)
     resize = (height, width) != picture.shape[:2]
     # Averages only look right in linear light
     levels = [] if resize else [picture]

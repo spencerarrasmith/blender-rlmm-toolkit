@@ -276,8 +276,8 @@ class KismetNode:
 @dataclass
 class Map:
     name: str
-    pylon: Pylon
-    spawns: list                        # at least one
+    pylon: Pylon                        # None, and no spawns, for a level that others stream
+    spawns: list
     actors: list = field(default_factory=list)
     lights: list = field(default_factory=list)
     points: list = field(default_factory=list)
