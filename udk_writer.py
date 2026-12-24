@@ -20,6 +20,7 @@ pack = struct.pack
 # Object flags, as UDK sets them
 ACTOR = 0x0207000100000000              # has a script state frame
 INNER = 0x0007000100000000
+STREAMED = 0x0007000000000000
 EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
 EDITOR_INNER = 0x0004000100000000
 ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
@@ -260,6 +261,14 @@ class WorldSettings:
 
 
 @dataclass
+class StreamedLevel:
+    """Another level that the game loads together with this one."""
+    name: str                           # its file name without the extension
+    offset: tuple = (0.0, 0.0, 0.0)
+    axes: list = None                   # where its X, Y and Z axes point. None: not turned
+
+
+@dataclass
 class Reference:
     """Something outside the map, such as SoundCue'Package.Group.Name'."""
     package: str                        # of the class
@@ -326,6 +335,7 @@ class Map:
     world: WorldSettings = field(default_factory=WorldSettings)
     volumes: list = field(default_factory=list)
     kismet: list = field(default_factory=list)          # KismetNodes, whose settings may refer to the objects above
+    levels: list = field(default_factory=list)          # StreamedLevels
 
 
 # ------------------------------------------------------------------ package
@@ -338,6 +348,7 @@ class _Package:
     def __init__(self):
         self._names, self._imports, self._import_refs, self._exports = {}, [], {}, []
         self._guid_count = 0
+        self.levels = []                                                # names of the packages of streamed levels
 
     # -- names
 
@@ -510,7 +521,7 @@ class _Package:
             pack("<4i", size, 0, 0, 0),                                 # guid tables and thumbnails: none
             guid, pack("<4i", 1, len(self._exports), len(self._names), len(self._exports)),
             pack("<2i", 12791, 0), pack("<2i", 0, 0),                   # engine, cooker; not compressed
-            guid[:4], pack("<2i", 0, 0)])
+            guid[:4], pack("<i", len(self.levels)), *map(_fstring, self.levels), pack("<i", 0)])
 
     def to_bytes(self):
         names = b"".join(_fstring(n) + pack("<Q", 0x0007001000000000) for n in self._names)
@@ -919,7 +930,7 @@ def _boosts(p, level, boosts, materials):
 
 # The package of each kind of MeshActor
 _MESH_ACTORS = {"StaticMeshActor": "Engine", "InterpActor": "Engine", "KActor": "Engine", "CarDemoActor_TA": "tagame",
-                "BreakOutActor_Platform_TA": "tagame"}
+                "DynamicMeshActor_TA": "tagame", "BreakOutActor_Platform_TA": "tagame"}
 STICKY, HEAVY = "Sticky", "Heavy"       # what a physical material can be
 
 
@@ -1004,6 +1015,10 @@ def _mesh_actors(p, level, actors, materials):
             props += [p.bool("bAcceptsDynamicDecals", placed.ball_indicator),
                       p.bool("BlockRigidBody", placed.block_rigid_body),
                       p.bool("bDisableAllRigidBody", placed.disable_all_rigid_body)]
+        if kind == "DynamicMeshActor_TA":                               # only there to be seen
+            props += [p.bool("bUsePrecomputedShadows", False), p.bool("bAcceptsDynamicDecals", placed.ball_indicator),
+                      p.bool("BlockRigidBody", False), p.bool("bDisableAllRigidBody", True), *(
+                          p.bool(name, False) for name in ("CastShadow", "bCastDynamicShadow", "bCastStaticShadow"))]
         if is_kactor:
             props += [p.bool("BlockActors", False), p.struct(
                 "RBCollideWithChannels", "RBCollisionChannelContainer", [p.bool(name, on) for name, on in (
@@ -1094,6 +1109,24 @@ def _materials(p, materials):
         p.fill_object(ref, [
             *props, p.object("Parent", p.asset("EngineDebugMaterials", ("Engine", "Material", material.parent))),
             p.known_guid("ParentLightingGuid", parent.guid), p.guid("LightingGuid")])
+    return refs
+
+
+def _streamed_levels(p, world, levels):
+    """Levels that are always loaded. Returns their references."""
+    p.levels = [level.name for level in levels]
+    refs = []
+    for i, level in enumerate(levels):
+        ref = p.export(p.class_("Engine", "LevelStreamingAlwaysLoaded"), world, f"LevelStreamingAlwaysLoaded_{i}",
+                       STREAMED)
+        axes = level.axes or np.identity(3)
+        props = [p.name_("PackageName", level.name)]
+        if any(level.offset) or not np.allclose(axes, np.identity(3), atol=1e-6):
+            # A matrix is four planes, each with its W first. The class also has an Offset, but this can do both
+            props.append(p.struct("LevelTransform", "Matrix", b"".join(
+                pack("<4f", w, *row) for w, row in zip((0, 0, 0, 1), (*axes, level.offset)))))
+        p.fill_object(ref, props)
+        refs.append(ref)
     return refs
 
 
@@ -1288,6 +1321,7 @@ def write_map(m):
     boosts = _boosts(p, level, m.boosts, materials)
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals))
 
+    levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
     p.fill_object(map_info, [p.enum("MirrorFieldType", "EMirrorFieldType", world_settings.mirror_type),
@@ -1297,6 +1331,7 @@ def write_map(m):
         p.struct("DefaultPostProcessSettings", "PostProcessSettings",
                  [p.vector("Scene_Shadows", world_settings.scene_shadows)]),
         p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
+        *([p.objects("StreamingLevels", levels)] if levels else []),
         p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     # Kismet comes last, because it refers to all of the above

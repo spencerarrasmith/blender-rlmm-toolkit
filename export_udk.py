@@ -155,6 +155,16 @@ def _meshes(obj, transform, scale, name, taken):
     return result
 
 
+def _part(mesh, chosen, name):
+    """A udk.Mesh with only some of the sections of another. `chosen`: their numbers"""
+    section = np.repeat(np.arange(len(mesh.sections)), mesh.sections)
+    used, triangles = np.unique(mesh.triangles[np.isin(section, chosen)], return_inverse=True)
+    return replace(
+        mesh, name=name, positions=mesh.positions[used], normals=mesh.normals[used], tangents=mesh.tangents[used],
+        binormal_signs=mesh.binormal_signs[used], uvs=[uv[used] for uv in mesh.uvs], triangles=triangles.reshape(-1, 3),
+        sections=[mesh.sections[i] for i in chosen], colors=None if mesh.colors is None else mesh.colors[used])
+
+
 def _tangents(positions, normals, uv, triangles):
     """Per vertex: the direction U grows in, and the sign of the direction V grows in."""
     a, b, c = (positions[triangles[:, k]].astype(np.float64) for k in range(3))
@@ -259,11 +269,16 @@ class _Materials:
         self.textures, self.used, self.unreadable, self.resized = {}, {}, set(), set()
         self.unnamed = set()
 
-    def of(self, obj, sections):
-        """For each (slot, the mesh's material there): the udk.Material the object shows, or None."""
+    @staticmethod
+    def shown(obj, sections):
+        """For each (slot, the mesh's material there): the Blender material the object shows, or None."""
         slots = obj.material_slots
-        shown = [slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
-                 and slots[i].material else material for i, material in sections]
+        return [slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
+                and slots[i].material else material for i, material in sections]
+
+    def of(self, obj, sections):
+        """The same as udk.Materials."""
+        shown = self.shown(obj, sections)
         self.plain.update(material.name for material in shown
                           if material and not self.convert(material) and not materials.is_dummy(material))
         return [self.convert(material) for material in shown]
@@ -513,6 +528,24 @@ def _mesh_actor(marker, settings):
             "ball_indicator": settings.show_ball_indicator}
 
 
+def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
+    """The faces whose material reacts to the ball once more, as a udk.MeshActor. A list of one, or empty.
+
+    That takes a DynamicMeshActor_TA, which can't be solid. So as map makers do, it goes exactly over the static mesh,
+    which stays complete and has the collision."""
+    chosen = [i for i, material in enumerate(looks.shown(obj, sections)) if materials.reacts_to_ball(material)]
+    if not chosen:
+        return []
+    if len(chosen) < len(sections):
+        key = id(mesh), tuple(chosen)
+        if key not in shared:                                   # with the whole mesh, so that its id stays taken
+            shared[key] = _part(mesh, chosen, _identifier(f"{mesh.name}_Dynamic", taken)), mesh
+        mesh = shared[key][0]
+    look = looks.of(obj, sections)
+    return [udk.MeshActor(mesh, *placing, materials=[look[i] for i in chosen], kind="DynamicMeshActor_TA",
+                          ball_indicator=obj.original.rlmm.show_ball_indicator)]
+
+
 def _finish_tiles(tiles, scale, taken):
     """Tell Dropshot tiles about each other: those of the same team one tile away. tiles: (udk.MeshActor, size)"""
     if not tiles:
@@ -525,6 +558,27 @@ def _finish_tiles(tiles, scale, taken):
         near = (np.linalg.norm(places - places[i], axis=1) < reach) & (teams == tile.team)
         near[i] = False
         tile.pieces, tile.neighbors = pieces, [tiles[k][0] for k in np.flatnonzero(near)]
+
+
+# ------------------------------------------------------------------ streamed levels
+
+def _streamed_levels(levels, scale):
+    """The udk.StreamedLevels, and warnings."""
+    found, warnings = {}, []
+    for i, level in enumerate(levels, 1):
+        name = re.sub(r"\.(udk|upk|umap)$", "", level.name.strip(), flags=re.IGNORECASE)
+        if not name:
+            warnings.append(f"Streamed level {i} has no name, skipped")
+        elif not name.isascii():
+            warnings.append(f"The streamed level {name} is skipped: names can only have plain letters")
+        elif name.lower() in found:
+            warnings.append(f"The streamed level {name} is in the list more than once, used the first")
+        else:
+            turn = level.rotation.to_matrix()
+            # Unreal's Y axis is Blender's -Y
+            axes = [tuple(_mirror(turn @ Vector(axis))) for axis in ((1, 0, 0), (0, -1, 0), (0, 0, 1))]
+            found[name.lower()] = udk.StreamedLevel(name, tuple(_mirror(level.offset) * scale), axes)
+    return list(found.values()), warnings
 
 
 # ------------------------------------------------------------------ scene
@@ -616,6 +670,13 @@ def scene_to_map(context, name):
                     mesh.hull, mesh.heavy = _hull(mesh.positions), solid == "heavy"
             made = [udk.MeshActor(mesh, *placing, materials=looks.of(obj, sections), **traits)
                     for mesh, sections in meshes]
+            reactors = [actor for mesh, sections in meshes
+                        for actor in _ball_reactors(obj, mesh, sections, placing, looks, shared, taken)]
+            if "kind" not in traits:
+                made += reactors
+            elif reactors:
+                warnings.append(f"{obj.name}: DynamicMeshActor in its material is ignored, because that needs a "
+                                "StaticMeshActor")
             actors += made
             if follow:
                 kactors += [(udk.MeshActor(actor.mesh, *placing, kind="KActor", hidden=True,
@@ -675,10 +736,12 @@ def scene_to_map(context, name):
         warnings.append("There are no lights, the map will be dark")
     world = context.scene.rlmm
     all_points = [*points.values(), *made_points]
+    levels, level_warnings = _streamed_levels(world.streamed_levels, scale)
+    warnings += level_warnings
     actors += [kactor for kactor, _ in kactors] + floor_actors
     return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes, levels), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):

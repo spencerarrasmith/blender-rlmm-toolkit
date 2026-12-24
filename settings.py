@@ -3,9 +3,12 @@
 
 Lengths are in Blender units, like everything else in the scene. The exporter converts them.
 """
+import math
+from pathlib import Path
+
 import bpy
-from bpy.props import (BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
-                       PointerProperty, StringProperty)
+from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, EnumProperty, FloatProperty,
+                       FloatVectorProperty, IntProperty, PointerProperty, StringProperty)
 
 from .add_objects import POINT_IN_SPACE, TYPE_KEY
 from .udk_writer import LIGHT_CHANNELS, LIGHTING_CHANNELS
@@ -55,6 +58,27 @@ def _look(label, description, default):
     return use, FloatProperty(soft_max=max(1.0, 2 * default), **options)
 
 
+# The game's levels, those of each arena together
+LEVELS = (Path(__file__).parent / "assets" / "levels.txt").read_text(encoding="utf-8").split()
+
+
+def _game_levels(self, context, text):
+    return LEVELS                       # Blender only shows those that fit the text
+
+
+class RLMM_StreamedLevel(bpy.types.PropertyGroup):
+    name: StringProperty(
+        name="Level", description="The file name of the level to load, without .udk or .upk. The list has the game's "
+                                  "levels, and any other name works too",
+        search=_game_levels)
+    offset: FloatVectorProperty(
+        name="Offset", description="Where the level's own center goes",
+        subtype='TRANSLATION', unit='LENGTH', size=3)
+    rotation: FloatVectorProperty(
+        name="Rotation", description="How the level is turned around its own center, before it's moved",
+        subtype='EULER', unit='ROTATION', size=3, soft_min=-math.tau, soft_max=math.tau, step=100)
+
+
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
     scene_shadows: FloatVectorProperty(
         name="Scene Shadows", description="Darkens the shadows of the whole picture. Higher values are darker",
@@ -80,6 +104,8 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
     soft_kill: FloatProperty(
         name="Soft Kill", description="Written to the world's SoftKill setting, with bSoftKillZ switched on",
         subtype='DISTANCE', unit='LENGTH', default=-20.0)
+    streamed_levels: CollectionProperty(type=RLMM_StreamedLevel)
+    streamed_level_index: IntProperty(name="Streamed Level", description="The level whose settings are shown", min=0)
 
 
 class RLMM_ObjectSettings(bpy.types.PropertyGroup):
@@ -248,6 +274,11 @@ class RLMM_MaterialSettings(bpy.types.PropertyGroup):
     dummy_asset: StringProperty(
         name="In-Game Material", description="The full name of the game's material that this stands for, as UDK copies "
                                              "it: Material'Package.Group.Name'")
+    dynamic_mesh_actor: BoolProperty(
+        name="DynamicMeshActor", description="Turn this on for materials that react to the ball, such as the game's "
+                                             "fences. The map gets a copy of the faces with it as a "
+                                             "DynamicMeshActor_TA, exactly over the mesh itself, which keeps the "
+                                             "collision", default=False)
 
 
 class RLMM_ImageSettings(bpy.types.PropertyGroup):
@@ -257,7 +288,7 @@ class RLMM_ImageSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings, RLMM_ImageSettings)
+_classes = (RLMM_StreamedLevel, RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings, RLMM_ImageSettings)
 
 
 def register():

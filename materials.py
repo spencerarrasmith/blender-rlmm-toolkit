@@ -375,6 +375,11 @@ def game_material(material):
     return parse_reference(material.rlmm.dummy_asset) if is_dummy(material) else None
 
 
+def reacts_to_ball(material):
+    """Whether the game only shows the material properly on a DynamicMeshActor_TA. `material` may be None."""
+    return material is not None and is_dummy(material) and material.rlmm.dynamic_mesh_actor
+
+
 # ------------------------------------------------------------------ reading materials
 
 def _surface(material):
@@ -483,6 +488,7 @@ def _draw_dummy_asset(self, context):
     column.prop(material.rlmm, "dummy_asset", text="", placeholder="Material'Package.Group.Name'")
     if material.rlmm.dummy_asset and not game_material(material):
         column.label(text="Not a full name like Material'Package.Group.Name'", icon='ERROR')
+    column.prop(material.rlmm, "dynamic_mesh_actor")
 
 
 _extended = []                          # the panels with that

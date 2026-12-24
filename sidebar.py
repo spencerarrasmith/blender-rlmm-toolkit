@@ -26,6 +26,62 @@ class RLMM_PT_world(_SidebarPanel, bpy.types.Panel):
         layout.prop(settings, "soft_kill")
 
 
+class RLMM_UL_streamed_levels(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property):
+        layout.label(text=item.name or "No name yet", icon='WORLD')
+
+
+class RLMM_OT_streamed_level_add(bpy.types.Operator):
+    """Add a level that the game loads together with this map"""
+    bl_idname = "rlmm.streamed_level_add"
+    bl_label = "Add Streamed Level"
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    def execute(self, context):
+        settings = context.scene.rlmm
+        settings.streamed_levels.add()
+        settings.streamed_level_index = len(settings.streamed_levels) - 1
+        return {'FINISHED'}
+
+
+class RLMM_OT_streamed_level_remove(bpy.types.Operator):
+    """Remove the selected level from the list"""
+    bl_idname = "rlmm.streamed_level_remove"
+    bl_label = "Remove Streamed Level"
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        settings = context.scene.rlmm
+        return settings.streamed_level_index < len(settings.streamed_levels)
+
+    def execute(self, context):
+        settings = context.scene.rlmm
+        settings.streamed_levels.remove(settings.streamed_level_index)
+        settings.streamed_level_index = max(min(settings.streamed_level_index, len(settings.streamed_levels) - 1), 0)
+        return {'FINISHED'}
+
+
+class RLMM_PT_streamed_levels(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Streamed Levels"
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.rlmm
+        levels, index = settings.streamed_levels, settings.streamed_level_index
+        row = layout.row()
+        row.template_list(RLMM_UL_streamed_levels.__name__, "", settings, "streamed_levels", settings,
+                          "streamed_level_index", rows=5 if len(levels) > 1 else 3)
+        column = row.column(align=True)
+        column.operator(RLMM_OT_streamed_level_add.bl_idname, text="", icon='ADD')
+        column.operator(RLMM_OT_streamed_level_remove.bl_idname, text="", icon='REMOVE')
+        if index < len(levels):
+            layout.use_property_split = True
+            layout.use_property_decorate = False
+            layout.prop(levels[index], "name")
+            layout.prop(levels[index], "offset")
+            layout.prop(levels[index], "rotation")
+
+
 class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
     bl_label = "Export"
 
@@ -33,7 +89,8 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
         self.layout.operator(RLMM_OT_export_udk.bl_idname, text="Export .udk", icon='EXPORT')
 
 
-_classes = (RLMM_PT_world, RLMM_PT_export)
+_classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
+            RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_export)
 
 
 def register():
