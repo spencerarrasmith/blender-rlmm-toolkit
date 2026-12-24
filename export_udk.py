@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File > Export > Rocket League Map (.udk): turns the scene into a Map for udk_writer.
+"""File > Export > RLMM Toolkit Map (.udk): turns the scene into a Map for udk_writer.
 
 Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated throughout. That
 also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
@@ -267,7 +267,7 @@ class _Materials:
 
     def _warnings(self):
         if self.plain:
-            yield "No Rocket League surface, so exported without a material: " + ", ".join(sorted(self.plain))
+            yield "No RLMM Toolkit surface, so exported without a material: " + ", ".join(sorted(self.plain))
         if self.unnamed:
             yield "Dummy Assets without a full name like Material'Package.Group.Name', ignored: " \
                 + ", ".join(sorted(self.unnamed))
@@ -448,8 +448,11 @@ def scene_to_map(context, name):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
-            actors += [udk.MeshActor(mesh, *placing, sticky=settings.sticky_wheels, materials=looks.of(obj, sections))
-                       for mesh, sections in meshes]
+            actors += [udk.MeshActor(
+                mesh, *placing, sticky=settings.sticky_wheels, materials=looks.of(obj, sections),
+                channel=settings.rb_channel, block_rigid_body=settings.block_rigid_body,
+                disable_all_rigid_body=settings.disable_all_rigid_body, ball_indicator=settings.show_ball_indicator)
+                for mesh, sections in meshes]
 
     made_points, used = [], {}
     for obj, matrix, source in goal_objects:
@@ -466,9 +469,9 @@ def scene_to_map(context, name):
         made_points += made
 
     if len(pylons) != 1:
-        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
+        raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > RLMM Toolkit > Pylon)")
     if not spawns:
-        raise ExportError("A map needs a Player Spawn (Add > Rocket League > Player Spawn)")
+        raise ExportError("A map needs a Player Spawn (Add > RLMM Toolkit > Player Spawn)")
     warnings += looks.finish()
     if not actors:
         warnings.append("There are no meshes to drive on")
@@ -478,7 +481,7 @@ def scene_to_map(context, name):
     all_points = [*points.values(), *made_points]
     return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale)), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training)), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
@@ -507,7 +510,7 @@ class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
 
 
 def _draw_menu_item(self, context):
-    self.layout.operator(RLMM_OT_export_udk.bl_idname, text="Rocket League Map (.udk)")
+    self.layout.operator(RLMM_OT_export_udk.bl_idname, text="RLMM Toolkit Map (.udk)")
 
 
 def register():

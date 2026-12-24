@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Rocket League's surfaces for Blender materials.
+"""The game's surfaces for Blender materials.
 
 Each of the engine's materials has a node group. The group's inputs are the parameters that a material
 instance can change, and its nodes imitate how it looks.
@@ -23,7 +23,8 @@ GROUP_KEY = "rlmm_material"             # the custom property that holds the eng
 VERSION_KEY, VERSION = "rlmm_version", 2        # raise it when the groups change, so that files get the new ones
 OLD_DUMMY_KEY = "rlmm_game_material"    # what the boosts' materials had before there were Dummy Assets
 DUMMY = "Dummy Asset"
-MENU = "Rocket League"                  # the menu's name, and what it has there instead
+MENU = "RLMM Toolkit"                   # the menu's name, and what it has there instead
+OLD_MENU = "Rocket League"
 
 
 # ------------------------------------------------------------------ building the groups
@@ -264,10 +265,9 @@ def _add_group(parent):
 
 def _complete_menu():
     """Add the menu, or what an older version of the add-on didn't have in it."""
-    tree = _find_group(MENU)
-    if tree is None:
-        tree = bpy.data.node_groups.new(MENU, "ShaderNodeTree")
-        tree[GROUP_KEY] = MENU
+    tree = _find_group(MENU) or _find_group(OLD_MENU) or bpy.data.node_groups.new(MENU, "ShaderNodeTree")
+    if tree.get(GROUP_KEY) != MENU:
+        tree.name = tree[GROUP_KEY] = MENU
     for name in _NODES:
         if name not in tree.interface.items_tree:
             tree.interface.new_socket(name, in_out='OUTPUT', socket_type="NodeSocketShader")
@@ -442,7 +442,7 @@ def read_parameters(node):
 class RLMM_PT_material(bpy.types.Panel):
     """The images of a material, with what can be set for each. That is kept with the image, because it also
     becomes one texture, however many materials use it."""
-    bl_label = "Rocket League"
+    bl_label = "RLMM Toolkit"
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
     bl_context = "material"

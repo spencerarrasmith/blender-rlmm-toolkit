@@ -21,6 +21,7 @@ class RLMM_PT_world(_SidebarPanel, bpy.types.Panel):
         layout.prop(settings, "scene_shadows")
         layout.prop(settings, "mirror_field_type")
         layout.prop(settings, "mirror_field_xy_rotation")
+        layout.prop(settings, "can_mirror_training")
         layout.prop(settings, "kill_z")
         layout.prop(settings, "soft_kill")
 

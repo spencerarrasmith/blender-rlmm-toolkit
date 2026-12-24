@@ -42,6 +42,9 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
     mirror_field_xy_rotation: IntProperty(
         name="Mirror Field XYRotation", description="How far mirrored spawns are turned, in degrees",
         min=-360, max=360, default=180)
+    can_mirror_training: BoolProperty(
+        name="Can Mirror Training", description="The map's bCanMirrorTraining setting. The game's own default is on",
+        default=False)
     kill_z: FloatProperty(
         name="Kill Z", description="Anything that falls below this height is destroyed",
         subtype='DISTANCE', unit='LENGTH', default=-25.0)
@@ -76,8 +79,8 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
                                            "If empty, the exporter makes one",
         type=bpy.types.Object, poll=_is_point)
     team_num: IntProperty(
-        name="Team Num", description="The team whose goal this is. In standard maps, team 0 has the goal at +Y in "
-                                     "Blender and team 1 the one at -Y",
+        name="Team Num", description="The team that gets the points for scoring here. In standard maps, team 0 "
+                                     "shoots at the goal at +Y in Blender and team 1 at the one at -Y",
         min=0, max=1, default=0)
     points_to_award: IntProperty(
         name="Points To Award", description="How much a ball in this goal counts", min=0, default=1)
@@ -115,6 +118,20 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     sticky_wheels: BoolProperty(
         name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",
         default=False)
+    rb_channel: EnumProperty(
+        name="RBChannel", description="What this collides with",
+        items=(('RBCC_Default', "RBCC_Default", "Collides with cars and the ball"),
+               ('RBCC_VehicleBlocker', "RBCC_VehicleBlocker", "Only blocks cars"),
+               ('RBCC_BallBlocker', "RBCC_BallBlocker", "Only blocks the ball")),
+        default='RBCC_Default')
+    block_rigid_body: BoolProperty(
+        name="Block Rigid Body", description="Solid for cars and the ball", default=True)
+    disable_all_rigid_body: BoolProperty(
+        name="Disable All Rigid Body", description="Leave this out of the physics, so that nothing collides with it",
+        default=False)
+    show_ball_indicator: BoolProperty(
+        name="Show Ball Indicator", description="Draw the circle that shows where the ball is on this surface. "
+                                                "Sets bAcceptsDynamicDecals", default=True)
 
 
 class RLMM_MaterialSettings(bpy.types.PropertyGroup):

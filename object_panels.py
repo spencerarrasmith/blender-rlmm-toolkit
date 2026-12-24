@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The "Rocket League" panel in the Properties editor's Object tab. What it shows depends on the object."""
+"""The "RLMM Toolkit" panel in the Properties editor's Object tab. What it shows depends on the object."""
 import bpy
 
 from . import icons
@@ -51,6 +51,16 @@ def _draw_physical_material(layout, settings):
     layout.prop(settings, "sticky_wheels")
 
 
+def _draw_collisions(layout, settings):
+    layout.prop(settings, "rb_channel")
+    layout.prop(settings, "block_rigid_body")
+    layout.prop(settings, "disable_all_rigid_body")
+
+
+def _draw_rendering(layout, settings):
+    layout.prop(settings, "show_ball_indicator")
+
+
 _MARKER_SECTIONS = {
     PLAYER_SPAWN: ("Player Spawn", _draw_player_spawn),
     PYLON: ("Pylon", _draw_pylon),
@@ -66,12 +76,13 @@ def _sections(obj):
     if marker:
         return [_MARKER_SECTIONS[marker]] if marker in _MARKER_SECTIONS else []
     if obj.type in MESH_TYPES:
-        return [("Physical Material", _draw_physical_material)]
+        return [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
+                ("Rendering", _draw_rendering)]
     return []
 
 
-class RLMM_PT_rocket_league(bpy.types.Panel):
-    bl_label = "Rocket League"
+class RLMM_PT_object(bpy.types.Panel):
+    bl_label = "RLMM Toolkit"
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
     bl_context = "object"
@@ -95,8 +106,8 @@ class RLMM_PT_rocket_league(bpy.types.Panel):
 
 
 def register():
-    bpy.utils.register_class(RLMM_PT_rocket_league)
+    bpy.utils.register_class(RLMM_PT_object)
 
 
 def unregister():
-    bpy.utils.unregister_class(RLMM_PT_rocket_league)
+    bpy.utils.unregister_class(RLMM_PT_object)

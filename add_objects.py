@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Add > Rocket League
+"""Add > RLMM Toolkit
 
 Meshes come from assets/rlmm_assets.blend. To add one, open that file in Blender, model it as an
 object with the name it should have here, and save. Its scale is applied, its location and rotation
@@ -198,7 +198,7 @@ class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
 
 class RLMM_MT_add(bpy.types.Menu):
     bl_idname = "RLMM_MT_add"
-    bl_label = "Rocket League"
+    bl_label = "RLMM Toolkit"
 
     def draw(self, context):
         self.layout.operator(RLMM_OT_add_player_spawn.bl_idname, icon='USER')

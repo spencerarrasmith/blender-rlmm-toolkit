@@ -137,6 +137,10 @@ class MeshActor:
     scale: tuple = (1.0, 1.0, 1.0)
     sticky: bool = False                # wheels hold on to it
     materials: list = field(default_factory=list)       # (Game)Material or None for each of the mesh's sections
+    channel: str = "RBCC_Default"       # a value of ERBCollisionChannel
+    block_rigid_body: bool = True
+    disable_all_rigid_body: bool = False
+    ball_indicator: bool = True
 
 
 @dataclass
@@ -209,6 +213,7 @@ class WorldSettings:
     mirror_rotation: int = 180
     kill_z: float = -2500.0
     soft_kill: float = -2000.0
+    can_mirror_training: bool = False
 
 
 @dataclass
@@ -890,11 +895,15 @@ def write_map(m):
         surface = [p.object("PhysMaterialOverride", sticky)] if placed.sticky else []
         look = [materials[id(material)] for material in placed.materials]
         look = [p.objects("Materials", look)] if any(look) else []
+        channel = []
+        if placed.channel != "RBCC_Default":
+            channel = [p.enum("RBChannel", "ERBCollisionChannel", placed.channel)]
         p.fill_component(component, [
             p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3), *look,
-            p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
-            # Placed meshes ignore cars and the ball unless told otherwise
-            p.bool("BlockRigidBody", True), p.bool("bDisableAllRigidBody", False),
+            p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", placed.ball_indicator),
+            # Always written, because placed meshes ignore cars and the ball unless told otherwise
+            p.bool("BlockRigidBody", placed.block_rigid_body),
+            p.bool("bDisableAllRigidBody", placed.disable_all_rigid_body), *channel,
             channels("Static"), *surface], pack("<i", 0))
         mesh_actors.append(actor)
 
@@ -905,7 +914,8 @@ def write_map(m):
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
     p.fill_object(map_info, [p.enum("MirrorFieldType", "EMirrorFieldType", world_settings.mirror_type),
-                             p.int("MirrorFieldXYRotation", world_settings.mirror_rotation)])
+                             p.int("MirrorFieldXYRotation", world_settings.mirror_rotation),
+                             p.bool("bCanMirrorTraining", world_settings.can_mirror_training)])
     p.fill_actor(info, [
         p.struct("DefaultPostProcessSettings", "PostProcessSettings",
                  [p.vector("Scene_Shadows", world_settings.scene_shadows)]),
