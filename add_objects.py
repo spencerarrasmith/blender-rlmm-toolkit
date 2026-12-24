@@ -12,7 +12,7 @@ import bpy
 from bpy_extras.object_utils import AddObjectHelper, object_data_add
 from mathutils import Matrix
 
-from . import icons
+from . import icons, materials
 
 ASSET_LIBRARY = Path(__file__).parent / "assets" / "rlmm_assets.blend"
 
@@ -26,7 +26,13 @@ BOOST_PILL = "BOOST_PILL"
 SWAG_LIGHT = "SWAG_LIGHT"
 
 
-def _asset_mesh(asset):
+# What the boosts' meshes look like in the game, as UDK writes it
+BOOST_MATERIALS = {
+    BOOST_PAD: "MaterialInstanceConstant'HoopsStadium_P.pickup_boost.Materials.BoostPad_Small_MIC'",
+    BOOST_PILL: "MaterialInstanceConstant'HoopsStadium_P.pickup_boost.Materials.BoostPad_Large_MIC'"}
+
+
+def _asset_mesh(asset, game_material=None):
     """The mesh of the library's object called `asset`, copied in the first time it's needed."""
     name = "RLMM_" + asset.replace(" ", "")
     mesh = bpy.data.meshes.get(name)
@@ -39,6 +45,8 @@ def _asset_mesh(asset):
         mesh.transform(Matrix.Diagonal((*obj.scale, 1.0)))
         mesh.use_fake_user = False      # so it goes away with the last object that uses it
         bpy.data.objects.remove(obj)
+        if game_material:
+            materials.use_game_material(mesh, game_material)
     return mesh
 
 
@@ -107,7 +115,7 @@ class _AddMarker(AddObjectHelper):
         return context.mode == 'OBJECT'
 
     def mesh(self):
-        return _asset_mesh(self.bl_label)
+        return _asset_mesh(self.bl_label, BOOST_MATERIALS.get(self.marker_type))
 
     def execute(self, context):
         obj = object_data_add(context, self.mesh(), operator=self, name=self.bl_label)

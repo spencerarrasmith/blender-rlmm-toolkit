@@ -10,13 +10,16 @@ there is one more group, the menu, that has an output for each material and does
 as someone picks one, the node gets the group of that material instead. Those groups have names that
 start with a dot, which keeps them out of the dropdown.
 """
+import re
+
 import bpy
 
 from . import icons
-from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
+from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR, GameMaterial
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
 VERSION_KEY, VERSION = "rlmm_version", 1        # raise it when the groups change, so that files get the new ones
+GAME_KEY = "rlmm_game_material"         # the custom property of a material that stands for one of the game's own
 MENU = "Rocket League"                  # the menu's name, and what it has there instead
 
 
@@ -238,6 +241,35 @@ def _watch_menu(*_):
         bpy.app.timers.register(apply_choices, first_interval=0.0)
 
 
+# ------------------------------------------------------------------ the game's own materials
+
+def use_game_material(mesh, reference):
+    """Make the mesh's material stand for one of the game's. `reference` is written as UDK does: Class'Path'."""
+    name = reference.strip("'").rpartition(".")[2]
+    if not mesh.materials:
+        mesh.materials.append(bpy.data.materials.new(name))
+    own = mesh.materials[0]
+    material = next((m for m in bpy.data.materials if m.get(GAME_KEY) == reference and not m.library), None)
+    if material is None:
+        own.name = name
+        own[GAME_KEY] = reference
+    elif material != own:
+        mesh.materials[0] = material
+        if not own.users:
+            bpy.data.materials.remove(own)
+
+
+def parse_reference(reference):
+    """The udk_writer.GameMaterial for something like Material'Package.Group.Name', or None."""
+    found = re.fullmatch(r"(Material|MaterialInstanceConstant)'(\w+(?:\.\w+)+)'", reference)
+    return found and GameMaterial(*found.groups())
+
+
+def game_material(material):
+    """The udk_writer.GameMaterial that a material stands for, or None."""
+    return parse_reference(str(material.get(GAME_KEY, "")))
+
+
 # ------------------------------------------------------------------ reading materials
 
 def surface_group(material):
@@ -298,8 +330,8 @@ def read_parameters(node):
 
 
 class RLMM_PT_material(bpy.types.Panel):
-    """The images of a material, with what can be set for each. That is kept with the image, because it also
-    becomes one texture, however many materials use it."""
+    """What a material is exported as, if that is one of the game's own. Otherwise its images, with what can be
+    set for each. That is kept with the image, because it also becomes one texture, however many materials use it."""
     bl_label = "Rocket League"
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
@@ -318,12 +350,15 @@ class RLMM_PT_material(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return bool(cls.images(context))
+        return bool(context.material and game_material(context.material) or cls.images(context))
 
     def draw_header(self, context):
         self.layout.label(text="", icon_value=icons.logo())
 
     def draw(self, context):
+        if game_material(context.material) and not surface_group(context.material):
+            self.layout.label(text="Exported as the game's own material:")
+            self.layout.label(text=context.material[GAME_KEY], icon='MATERIAL')
         for image, names in self.images(context).items():
             row = self.layout.row()
             row.label(text=f"{', '.join(names)}: {image.name}", icon='IMAGE_DATA')

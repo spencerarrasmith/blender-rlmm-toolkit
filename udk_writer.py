@@ -123,13 +123,20 @@ class Material:
 
 
 @dataclass
+class GameMaterial:
+    """One that comes with the game, so the map only refers to it."""
+    kind: str                           # "Material" or "MaterialInstanceConstant"
+    path: str                           # "Package.Group.Name"
+
+
+@dataclass
 class MeshActor:
     mesh: Mesh
     location: tuple
     rotation: tuple = (0, 0, 0)
     scale: tuple = (1.0, 1.0, 1.0)
     sticky: bool = False                # wheels hold on to it
-    materials: list = field(default_factory=list)       # Material or None for each of the mesh's sections
+    materials: list = field(default_factory=list)       # (Game)Material or None for each of the mesh's sections
 
 
 @dataclass
@@ -192,6 +199,7 @@ class Boost:
     rotation: tuple
     amount: float                       # 1 is a full tank
     scale: tuple = (1.0, 1.0, 1.0)
+    material: object = None             # a (Game)Material for the mesh, or None for the mesh's own
 
 
 @dataclass
@@ -641,7 +649,7 @@ def _goals(p, level, goals, points):
 _BOOSTS = {"Pad": ("BoostType_Pad", 4.0, "BoostPad_Small"), "Pill": ("BoostType_Pill", 10.0, "BoostPad_Large")}
 
 
-def _boosts(p, level, boosts):
+def _boosts(p, level, boosts, materials):
     """A pickup, which refers to the actor with its effects, and a mesh that is only there for show."""
     actors = []
     for i, boost in enumerate(boosts):
@@ -679,6 +687,7 @@ def _boosts(p, level, boosts):
                             p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
         p.fill_component(component, [
             p.object("StaticMesh", p.asset("HoopsStadium_P.pickup_boost", ("Engine", "StaticMesh", mesh))),
+            *([p.objects("Materials", [materials[id(boost.material)]])] if boost.material else []),
             p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
             p.lighting_channels("Static", "Dynamic")], pack("<i", 0))
         actors += [pickup, effects, base]
@@ -729,11 +738,15 @@ def _materials(p, materials):
     """Material instances and their textures, each stored once. Returns the instances' references by id."""
     refs, textures = {id(None): 0}, {}
     for material in materials:
-        for value in material.values.values() if material else ():
+        for value in material.values.values() if isinstance(material, Material) else ():
             if isinstance(value, Texture) and id(value) not in textures:
                 textures[id(value)] = _texture(p, value)
     for material in materials:
         if id(material) in refs:
+            continue
+        if isinstance(material, GameMaterial):
+            path, _, name = material.path.rpartition(".")
+            refs[id(material)] = p.asset(path, ("Engine", material.kind, name))
             continue
         parent = PARENT_MATERIALS[material.parent]
         ref = refs[id(material)] = p.export(p.class_("Engine", "MaterialInstanceConstant"), 0, material.name, MATERIAL)
@@ -853,7 +866,8 @@ def write_map(m):
         p.fill_object(sticky, [p.object("PhysicalMaterialProperty", wheels)])
         p.fill_object(wheels, [p.bool("bStickyWheels", True)])
 
-    materials = _materials(p, [material for placed in m.actors for material in placed.materials])
+    materials = _materials(p, [material for placed in m.actors for material in placed.materials]
+                           + [boost.material for boost in m.boosts])
 
     # Meshes, each stored once however often it's placed
     mesh_refs, mesh_actors = {}, []
@@ -886,7 +900,7 @@ def write_map(m):
 
     points = _points(p, level, m.points)
     goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
-    boosts = _boosts(p, level, m.boosts)
+    boosts = _boosts(p, level, m.boosts, materials)
 
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)

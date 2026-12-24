@@ -17,7 +17,7 @@ from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
 from . import materials, textures, udk_writer as udk
-from .add_objects import (BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
+from .add_objects import (BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
 
 UNITS_PER_METER = 100.0
@@ -196,8 +196,16 @@ class _Materials:
     def of(self, obj, sections):
         """For each (slot, the mesh's material there): the udk.Material the object shows, or None."""
         slots = obj.material_slots
-        return [self.convert(slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
-                             and slots[i].material else material) for i, material in sections]
+        shown = [slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
+                 and slots[i].material else material for i, material in sections]
+        self.plain.update(material.name for material in shown if material and not self.convert(material))
+        return [self.convert(material) for material in shown]
+
+    def of_boost(self, obj, marker):
+        """The udk.Material or udk.GameMaterial of a boost. One without either looks as usual."""
+        slots = obj.material_slots
+        own = self.convert(slots[0].material.original) if slots and slots[0].material else None
+        return own or materials.parse_reference(BOOST_MATERIALS[marker])
 
     def convert(self, material):
         if material is None:
@@ -205,8 +213,7 @@ class _Materials:
         if material not in self.converted:
             node = materials.surface_group(material)
             if node is None:
-                self.plain.add(material.name)
-                self.converted[material] = None
+                self.converted[material] = materials.game_material(material)
             else:
                 values, unusable = materials.read_parameters(node)
                 parent = node.node_tree[materials.GROUP_KEY]
@@ -354,12 +361,13 @@ def _goal(obj, matrix, scale, orientation, direction):
     return goal, made
 
 
-def _boost(obj, marker, matrix, scale):
+def _boost(obj, marker, matrix, scale, material):
     kind, heights = BOOSTS[marker]
     places = [tuple(_mirror(matrix @ Vector((0, 0, height / scale))) * scale) for height in heights]
     settings = obj.original.rlmm
     percent = settings.pad_boost_amount if marker == BOOST_PAD else settings.pill_boost_amount
-    return udk.Boost(kind, *places, _facing(matrix.to_3x3()), percent / 100, tuple(abs(s) for s in matrix.to_scale()))
+    return udk.Boost(kind, *places, _facing(matrix.to_3x3()), percent / 100,
+                     tuple(abs(s) for s in matrix.to_scale()), material)
 
 
 # ------------------------------------------------------------------ scene
@@ -406,7 +414,7 @@ def scene_to_map(context, name):
             if marker == GOAL:
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
             else:
-                boosts.append(_boost(obj, marker, matrix, scale))
+                boosts.append(_boost(obj, marker, matrix, scale, looks.of_boost(obj, marker)))
         elif marker == SWAG_LIGHT:
             lights += _swag_light(obj, matrix, scale)
         elif obj.type == 'LIGHT':
