@@ -5,7 +5,7 @@ Lengths are in Blender units, like everything else in the scene. The exporter co
 """
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
-                       PointerProperty)
+                       PointerProperty, StringProperty)
 
 from .add_objects import POINT_IN_SPACE, TYPE_KEY
 
@@ -117,6 +117,12 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         default=False)
 
 
+class RLMM_MaterialSettings(bpy.types.PropertyGroup):
+    dummy_asset: StringProperty(
+        name="In-Game Material", description="The full name of the game's material that this stands for, as UDK copies "
+                                             "it: Material'Package.Group.Name'")
+
+
 class RLMM_ImageSettings(bpy.types.PropertyGroup):
     no_mipmaps: BoolProperty(
         name="NoMipmaps", description="Export only the full size of this image, without the smaller versions that are "
@@ -124,7 +130,7 @@ class RLMM_ImageSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_ImageSettings)
+_classes = (RLMM_SceneSettings, RLMM_ObjectSettings, RLMM_MaterialSettings, RLMM_ImageSettings)
 
 
 def register():
@@ -132,11 +138,13 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.rlmm = PointerProperty(type=RLMM_SceneSettings)
     bpy.types.Object.rlmm = PointerProperty(type=RLMM_ObjectSettings)
+    bpy.types.Material.rlmm = PointerProperty(type=RLMM_MaterialSettings)
     bpy.types.Image.rlmm = PointerProperty(type=RLMM_ImageSettings)
 
 
 def unregister():
     del bpy.types.Image.rlmm
+    del bpy.types.Material.rlmm
     del bpy.types.Object.rlmm
     del bpy.types.Scene.rlmm
     for cls in reversed(_classes):

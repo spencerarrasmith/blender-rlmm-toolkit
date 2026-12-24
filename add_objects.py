@@ -32,7 +32,7 @@ BOOST_MATERIALS = {
     BOOST_PILL: "MaterialInstanceConstant'HoopsStadium_P.pickup_boost.Materials.BoostPad_Large_MIC'"}
 
 
-def _asset_mesh(asset, game_material=None):
+def _asset_mesh(asset, dummy_asset=None):
     """The mesh of the library's object called `asset`, copied in the first time it's needed."""
     name = "RLMM_" + asset.replace(" ", "")
     mesh = bpy.data.meshes.get(name)
@@ -45,8 +45,8 @@ def _asset_mesh(asset, game_material=None):
         mesh.transform(Matrix.Diagonal((*obj.scale, 1.0)))
         mesh.use_fake_user = False      # so it goes away with the last object that uses it
         bpy.data.objects.remove(obj)
-        if game_material:
-            materials.use_game_material(mesh, game_material)
+        if dummy_asset:
+            materials.use_dummy(mesh, dummy_asset)
     return mesh
 
 

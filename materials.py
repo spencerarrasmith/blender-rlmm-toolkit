@@ -9,6 +9,8 @@ add-on can fill. A group with several outputs shows up as a heading with the out
 there is one more group, the menu, that has an output for each material and does nothing else. As soon
 as someone picks one, the node gets the group of that material instead. Those groups have names that
 start with a dot, which keeps them out of the dropdown.
+
+Dummy Asset is the odd one out. It stands for any material in the game's packages, by name.
 """
 import re
 
@@ -19,7 +21,8 @@ from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR, GameMaterial
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
 VERSION_KEY, VERSION = "rlmm_version", 1        # raise it when the groups change, so that files get the new ones
-GAME_KEY = "rlmm_game_material"         # the custom property of a material that stands for one of the game's own
+OLD_DUMMY_KEY = "rlmm_game_material"    # what the boosts' materials had before there were Dummy Assets
+DUMMY = "Dummy Asset"
 MENU = "Rocket League"                  # the menu's name, and what it has there instead
 
 
@@ -125,9 +128,20 @@ def _vertex_paint_4tex(b):
              mix(_unpacked(b, n) for n in ("Normal", "Normal2", "Normal3", "Normal4")))
 
 
+def _dummy_asset(b):
+    checker = b.node("ShaderNodeTexChecker", b.node("ShaderNodeTexCoord").outputs["UV"],
+                     (0.5, 0.5, 0.5, 1.0), (0.15, 0.15, 0.15, 1.0), 8.0)
+    b.output(b.node("ShaderNodeBsdfDiffuse", checker.outputs["Color"]))
+
+
 _NODES = {
     "VertexPaint_2Tex_Color": _vertex_paint_2tex, "VertexPaint_4Tex": _vertex_paint_4tex,
-    "LevelColorationLitMaterial": _level_coloration_lit, "LevelColorationUnlitMaterial": _level_coloration_unlit}
+    "LevelColorationLitMaterial": _level_coloration_lit, "LevelColorationUnlitMaterial": _level_coloration_unlit,
+    DUMMY: _dummy_asset}                # in the order of the dropdown
+
+
+def _parameters(name):
+    return PARENT_MATERIALS[name].parameters if name in PARENT_MATERIALS else {}
 
 
 def _texture_default(parent, name):
@@ -151,7 +165,7 @@ def _update_group(tree):
     """Bring a group from an older version of the add-on up to date, and the inputs that nobody changed."""
     nodes = [node for material in bpy.data.materials if material.node_tree and not material.library
              for node in material.node_tree.nodes if node.bl_idname == "ShaderNodeGroup" and node.node_tree == tree]
-    for name, parameter in PARENT_MATERIALS[tree[GROUP_KEY]].parameters.items():
+    for name, parameter in _parameters(tree[GROUP_KEY]).items():
         socket = tree.interface.items_tree.get(name)
         if parameter.kind != TEXTURE or socket is None:
             continue
@@ -167,7 +181,7 @@ def _add_group(parent):
     tree = bpy.data.node_groups.new("." + parent, "ShaderNodeTree")
     tree[GROUP_KEY] = parent
     tree.interface.new_socket("Surface", in_out='OUTPUT', socket_type="NodeSocketShader")
-    for name, parameter in PARENT_MATERIALS[parent].parameters.items():
+    for name, parameter in _parameters(parent).items():
         if parameter.kind == SCALAR:
             kind, default = "NodeSocketFloat", parameter.default
         elif parameter.kind == VECTOR and name == "Color":
@@ -182,11 +196,15 @@ def _add_group(parent):
     return tree
 
 
-def _add_menu():
-    tree = bpy.data.node_groups.new(MENU, "ShaderNodeTree")
-    tree[GROUP_KEY] = MENU
-    for parent in PARENT_MATERIALS:
-        tree.interface.new_socket(parent, in_out='OUTPUT', socket_type="NodeSocketShader")
+def _complete_menu():
+    """Add the menu, or what an older version of the add-on didn't have in it."""
+    tree = _find_group(MENU)
+    if tree is None:
+        tree = bpy.data.node_groups.new(MENU, "ShaderNodeTree")
+        tree[GROUP_KEY] = MENU
+    for name in _NODES:
+        if name not in tree.interface.items_tree:
+            tree.interface.new_socket(name, in_out='OUTPUT', socket_type="NodeSocketShader")
 
 
 def _find_group(name):
@@ -196,15 +214,20 @@ def _find_group(name):
 @bpy.app.handlers.persistent
 def ensure_menu(*_):
     """Add the menu if this file doesn't have it. Blender doesn't save it, as no material keeps using it."""
-    if _find_group(MENU) is None:
-        _add_menu()
+    _complete_menu()
     for tree in bpy.data.node_groups:
-        if tree.get(GROUP_KEY) not in PARENT_MATERIALS or tree.library:
+        if tree.get(GROUP_KEY) not in _NODES or tree.library:
             continue
         if not tree.name.startswith("."):       # from before there was a menu
             tree.name = "." + tree.name
         if tree.get(VERSION_KEY, 0) < VERSION:
             _update_group(tree)
+    for material in bpy.data.materials:
+        if material.library or OLD_DUMMY_KEY not in material:
+            continue
+        if _surface(material)[0] is None:
+            _make_dummy(material, material[OLD_DUMMY_KEY])
+        del material[OLD_DUMMY_KEY]
     apply_choices()
 
 
@@ -218,7 +241,7 @@ def apply_choices():
             if node.bl_idname != "ShaderNodeGroup" or not node.node_tree:
                 continue
             name = node.node_tree.get(GROUP_KEY)
-            if name in PARENT_MATERIALS and not node.label:
+            if name in _NODES and not node.label:
                 node.label = name               # or the dropdown would show the dot
             if name != MENU:
                 continue
@@ -243,37 +266,53 @@ def _watch_menu(*_):
 
 # ------------------------------------------------------------------ the game's own materials
 
-def use_game_material(mesh, reference):
-    """Make the mesh's material stand for one of the game's. `reference` is written as UDK does: Class'Path'."""
-    name = reference.strip("'").rpartition(".")[2]
-    if not mesh.materials:
-        mesh.materials.append(bpy.data.materials.new(name))
-    own = mesh.materials[0]
-    material = next((m for m in bpy.data.materials if m.get(GAME_KEY) == reference and not m.library), None)
+def _make_dummy(material, reference):
+    """Give a material the Dummy Asset surface. `reference` is written as UDK does: Class'Path'."""
+    tree = material.node_tree
+    output = tree.get_output_node('ALL') or tree.nodes.new("ShaderNodeOutputMaterial")
+    node = tree.nodes.new("ShaderNodeGroup")
+    node.node_tree = _find_group(DUMMY) or _add_group(DUMMY)
+    node.label = DUMMY
+    node.location = output.location.x - 200, output.location.y
+    tree.links.new(node.outputs[0], output.inputs["Surface"])
+    material.rlmm.dummy_asset = reference
+
+
+def use_dummy(mesh, reference):
+    """Replace the mesh's material with a Dummy Asset for one of the game's, which all such meshes share."""
+    material = next((m for m in bpy.data.materials if not m.library and is_dummy(m)
+                     and m.rlmm.dummy_asset.strip() == reference), None)
     if material is None:
-        own.name = name
-        own[GAME_KEY] = reference
-    elif material != own:
-        mesh.materials[0] = material
-        if not own.users:
-            bpy.data.materials.remove(own)
+        material = bpy.data.materials.new(reference.strip("'").rpartition(".")[2])
+        material.node_tree.nodes.clear()
+        _make_dummy(material, reference)
+    own = mesh.materials[0] if mesh.materials else None
+    mesh.materials.clear()
+    mesh.materials.append(material)
+    if own and not own.users:
+        bpy.data.materials.remove(own)
 
 
 def parse_reference(reference):
     """The udk_writer.GameMaterial for something like Material'Package.Group.Name', or None."""
-    found = re.fullmatch(r"(Material|MaterialInstanceConstant)'(\w+(?:\.\w+)+)'", reference)
+    found = re.fullmatch(r"(Material|DecalMaterial|MaterialInstanceConstant|MaterialInstanceTimeVarying)"
+                         r"'([\w-]+(?:\.[\w-]+)+)'", reference.strip())
     return found and GameMaterial(*found.groups())
 
 
+def is_dummy(material):
+    return _surface(material)[0] == DUMMY
+
+
 def game_material(material):
-    """The udk_writer.GameMaterial that a material stands for, or None."""
-    return parse_reference(str(material.get(GAME_KEY, "")))
+    """The udk_writer.GameMaterial that a Dummy Asset stands for, or None."""
+    return parse_reference(material.rlmm.dummy_asset) if is_dummy(material) else None
 
 
 # ------------------------------------------------------------------ reading materials
 
-def surface_group(material):
-    """The group node that a material has as its surface, if it's one of these. Otherwise None."""
+def _surface(material):
+    """(name, node) of the group node that a material has as its surface, or (None, None) if it's not one of these."""
     tree = material.node_tree
     output = tree and tree.get_output_node('ALL')
     socket = output and output.inputs["Surface"]
@@ -282,10 +321,15 @@ def surface_group(material):
         if node.bl_idname == "NodeReroute":
             socket = node.inputs[0]
             continue
-        ours = (node.bl_idname == "ShaderNodeGroup" and node.node_tree
-                and node.node_tree.get(GROUP_KEY) in PARENT_MATERIALS)
-        return node if ours else None
-    return None
+        name = node.node_tree.get(GROUP_KEY) if node.bl_idname == "ShaderNodeGroup" and node.node_tree else None
+        return (name, node) if name in _NODES else (None, None)
+    return None, None
+
+
+def surface_group(material):
+    """The group node of a material that becomes an instance of one of the PARENT_MATERIALS. Otherwise None."""
+    name, node = _surface(material)
+    return node if name in PARENT_MATERIALS else None
 
 
 def _source(socket):
@@ -330,8 +374,8 @@ def read_parameters(node):
 
 
 class RLMM_PT_material(bpy.types.Panel):
-    """What a material is exported as, if that is one of the game's own. Otherwise its images, with what can be
-    set for each. That is kept with the image, because it also becomes one texture, however many materials use it."""
+    """The images of a material, with what can be set for each. That is kept with the image, because it also
+    becomes one texture, however many materials use it."""
     bl_label = "Rocket League"
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
@@ -350,30 +394,60 @@ class RLMM_PT_material(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.material and game_material(context.material) or cls.images(context))
+        return bool(cls.images(context))
 
     def draw_header(self, context):
         self.layout.label(text="", icon_value=icons.logo())
 
     def draw(self, context):
-        if game_material(context.material) and not surface_group(context.material):
-            self.layout.label(text="Exported as the game's own material:")
-            self.layout.label(text=context.material[GAME_KEY], icon='MATERIAL')
         for image, names in self.images(context).items():
             row = self.layout.row()
             row.label(text=f"{', '.join(names)}: {image.name}", icon='IMAGE_DATA')
             row.prop(image.rlmm, "no_mipmaps")
 
 
+def _draw_dummy_asset(self, context):
+    """Right below the Surface dropdown."""
+    material = context.material
+    if not material or not is_dummy(material):
+        return
+    column = self.layout.column()
+    column.use_property_split = False
+    column.label(text="In-Game Material:")
+    column.prop(material.rlmm, "dummy_asset", text="", placeholder="Material'Package.Group.Name'")
+    if material.rlmm.dummy_asset and not game_material(material):
+        column.label(text="Not a full name like Material'Package.Group.Name'", icon='ERROR')
+
+
+_extended = []                          # the panels with that
+
+
+def _extend_surface_panels():
+    """EEVEE and Cycles each have their own. Cycles is an add-on too, so it may come after this one."""
+    for name in ("EEVEE_MATERIAL_PT_surface", "CYCLES_MATERIAL_PT_surface"):
+        panel = getattr(bpy.types, name, None)
+        if panel and panel not in _extended:
+            panel.append(_draw_dummy_asset)
+            _extended.append(panel)
+
+
+def _finish_register():
+    """What has to wait until Blender is done starting up."""
+    ensure_menu()
+    _extend_surface_panels()
+
+
 def register():
     bpy.utils.register_class(RLMM_PT_material)
     bpy.app.handlers.load_post.append(ensure_menu)
     bpy.app.handlers.depsgraph_update_post.append(_watch_menu)
-    bpy.app.timers.register(ensure_menu, first_interval=0.0)        # for the open file, which is locked until later
+    bpy.app.timers.register(_finish_register, first_interval=0.0)
 
 
 def unregister():
-    for timer in (ensure_menu, apply_choices):
+    while _extended:
+        _extended.pop().remove(_draw_dummy_asset)
+    for timer in (_finish_register, apply_choices):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     bpy.app.handlers.depsgraph_update_post.remove(_watch_menu)

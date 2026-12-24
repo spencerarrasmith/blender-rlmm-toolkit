@@ -192,13 +192,15 @@ class _Materials:
     def __init__(self, taken):
         self.taken, self.converted, self.plain, self.unusable = taken, {}, set(), set()
         self.textures, self.used, self.unreadable, self.resized = {}, {}, set(), set()
+        self.unnamed = set()
 
     def of(self, obj, sections):
         """For each (slot, the mesh's material there): the udk.Material the object shows, or None."""
         slots = obj.material_slots
         shown = [slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
                  and slots[i].material else material for i, material in sections]
-        self.plain.update(material.name for material in shown if material and not self.convert(material))
+        self.plain.update(material.name for material in shown
+                          if material and not self.convert(material) and not materials.is_dummy(material))
         return [self.convert(material) for material in shown]
 
     def of_boost(self, obj, marker):
@@ -214,6 +216,8 @@ class _Materials:
             node = materials.surface_group(material)
             if node is None:
                 self.converted[material] = materials.game_material(material)
+                if not self.converted[material] and materials.is_dummy(material):
+                    self.unnamed.add(material.name)
             else:
                 values, unusable = materials.read_parameters(node)
                 parent = node.node_tree[materials.GROUP_KEY]
@@ -264,6 +268,9 @@ class _Materials:
     def _warnings(self):
         if self.plain:
             yield "No Rocket League surface, so exported without a material: " + ", ".join(sorted(self.plain))
+        if self.unnamed:
+            yield "Dummy Assets without a full name like Material'Package.Group.Name', ignored: " \
+                + ", ".join(sorted(self.unnamed))
         if self.unusable:
             yield "Linked to nodes that can't be exported, used the value: " + ", ".join(sorted(self.unusable))
         if self.unreadable:
