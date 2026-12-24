@@ -48,6 +48,27 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     field_extent: FloatVectorProperty(
         name="Field Extent", description="The pylon's FieldExtent setting",
         subtype='XYZ_LENGTH', unit='LENGTH', size=3, min=0.0, default=(200.0, 200.0, 2.0))
+    # Goals
+    team_num: IntProperty(
+        name="Team Num", description="The team whose goal this is. In standard maps, team 0 has the goal at +Y in "
+                                     "Blender and team 1 the one at -Y",
+        min=0, max=1, default=0)
+    points_to_award: IntProperty(
+        name="Points To Award", description="How much a ball in this goal counts", min=0, default=1)
+    goal_enabled: BoolProperty(
+        name="Enabled", description="Whether balls can score here from the start", default=True)
+    no_goal_indicator: BoolProperty(
+        name="No Goal Indicator", description="Hide the marker that shows players where the goal is", default=False)
+    only_goals_from_direction: BoolProperty(
+        name="Only Goals From Direction", description="Only count balls that come in through the front",
+        default=False)
+    # Boosts. Each has its own amount, so each has its own default to go back to
+    pad_boost_amount: FloatProperty(
+        name="Boost Amount", description="How much of a full tank this gives",
+        subtype='PERCENTAGE', min=0.0, soft_max=100.0, precision=1, default=11.8)
+    pill_boost_amount: FloatProperty(
+        name="Boost Amount", description="How much of a full tank this gives",
+        subtype='PERCENTAGE', min=0.0, soft_max=100.0, precision=1, default=100.0)
     # Meshes
     sticky_wheels: BoolProperty(
         name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",

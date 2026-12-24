@@ -83,6 +83,32 @@ class Pylon:
 
 
 @dataclass
+class Goal:
+    location: tuple                     # center of the box a ball has to be in to score
+    rotation: tuple
+    extent: tuple                       # half its size
+    mouth: tuple                        # a point in the opening
+    mouth_rotation: tuple               # looks out of the goal, onto the field
+    team: int = 0
+    points: int = 1
+    enabled: bool = True
+    indicator: bool = True
+    only_from_direction: bool = False
+
+
+@dataclass
+class Boost:
+    """A boost pickup, its effects, and the game's own mesh underneath."""
+    kind: str                           # "Pad" or "Pill"
+    pickup: tuple                       # locations
+    effects: tuple
+    mesh: tuple
+    rotation: tuple
+    amount: float                       # 1 is a full tank
+    scale: tuple = (1.0, 1.0, 1.0)
+
+
+@dataclass
 class WorldSettings:
     scene_shadows: tuple = (0.04, 0.04, 0.04)
     mirror_type: str = "MFT_XY"         # a value of the game's EMirrorFieldType
@@ -98,6 +124,8 @@ class Map:
     spawns: list                        # at least one
     actors: list = field(default_factory=list)
     lights: list = field(default_factory=list)
+    goals: list = field(default_factory=list)
+    boosts: list = field(default_factory=list)
     world: WorldSettings = field(default_factory=WorldSettings)
 
 
@@ -139,10 +167,14 @@ class _Package:
     def class_(self, package, name):
         return self.import_(("Core", "Package", package), ("Core", "Class", name))
 
-    def default(self, package, owner, component_class, component):
+    def default(self, package, owner, component_class, component, component_package="Engine"):
         """A component in a class's defaults, which placed components inherit from."""
         return self.import_(("Core", "Package", package), (package, owner, f"Default__{owner}"),
-                            ("Engine", component_class, component))
+                            (component_package, component_class, component))
+
+    def asset(self, path, *objects):
+        """Something in one of the game's packages. path: "Package.Group.Subgroup", objects: as in import_."""
+        return self.import_(*(("Core", "Package", part) for part in path.split(".")), *objects)
 
     def export(self, class_ref, outer, name, flags, archetype=0):
         """Reserve an object, so others can refer to it before its contents are known."""
@@ -191,7 +223,13 @@ class _Package:
         return self._tag(name, "ObjectProperty", pack("<i", ref))
 
     def objects(self, name, refs):
-        return self._tag(name, "ArrayProperty", pack(f"<{len(refs) + 1}i", len(refs), *refs))
+        return self.array(name, len(refs), pack(f"<{len(refs)}i", *refs))
+
+    def array(self, name, count, data):
+        return self._tag(name, "ArrayProperty", pack("<i", count) + data)
+
+    def string(self, name, value):
+        return self._tag(name, "StrProperty", _fstring(value))
 
     def name_(self, name, value):
         return self._tag(name, "NameProperty", self.name(value))
@@ -210,6 +248,10 @@ class _Package:
 
     def guid(self, name):
         return self.struct(name, "Guid", self.new_guid())
+
+    def lighting_channels(self, *names):
+        return self.struct("LightingChannels", "LightingChannelContainer",
+                           [self.bool(n, True) for n in ("bInitialized", *names)])
 
     def new_guid(self):
         """Unique within the map, but the same every time the same map is written."""
@@ -397,12 +439,154 @@ def _empty_model(ref, polys, linked, guid):
         guid, pack("<i", 0)])
 
 
+# A box brush the way UDK's cube builder makes it: corners by the sign of (x, y, z), sides by corner
+_CORNERS = np.array([(1, -1, -1), (1, -1, 1), (-1, -1, 1), (-1, -1, -1),
+                     (-1, 1, 1), (-1, 1, -1), (1, 1, 1), (1, 1, -1)])
+_SIDES = [(0, 1, 2, 3), (3, 2, 4, 5), (5, 4, 6, 7), (7, 6, 1, 0), (2, 1, 6, 4), (0, 3, 5, 7)]
+_DIRECTIONS = np.array([(0, -1, 0), (-1, 0, 0), (0, 0, -1), (0, 1, 0), (1, 0, 0), (0, 0, 1)])
+_SIDE_AXES = [(0, 1, 2), (1, 3, 2), (3, 4, 2), (4, 0, 2), (5, 3, 1), (2, 3, 4)]     # normal, texture U and V
+_VOLUME_FLAGS = 3584
+_LIGHTMASS = pack("<2if i 5f".replace(" ", ""), 0, 0, 1.0, 0, 2.0, 0.0, 1.0, 1.0, 1.0)
+
+
+def _box_model(ref, polys, extent, guid):
+    """Native data of the Model of a box, and of its Polys. `extent` is half the box's size."""
+    corners = _CORNERS * np.array(extent, np.float64)
+    vectors = lambda values: np.asarray(values, "<f4").tobytes()
+    normals = [_DIRECTIONS[axes[0]] for axes in _SIDE_AXES]
+    distances = [float(np.abs(normal) @ np.array(extent)) for normal in normals]
+
+    nodes = b"".join(
+        pack("<4f3i2Hi4i4B2i", *normal, distance, 4 * i, i, 0, 0, 0, 0, i + 1 if i < 5 else -1, -1, -1, -1,
+             0, 0, 4, 0, -1, -1) for i, (normal, distance) in enumerate(zip(normals, distances)))
+    surfaces = b"".join(
+        pack("<iI6i4ff2i", 0, _VOLUME_FLAGS, side[0], *axes, -1, 0, *normal, distance, 32.0, 3, 0)
+        for side, axes, normal, distance in zip(_SIDES, _SIDE_AXES, normals, distances))
+    vertices = b"".join(pack("<2i4f", corner, -1, 0, 0, 0, 0) for side in _SIDES for corner in side)
+    hull = pack("<7i", 0, 1, 2, 3, 4, 5, -1) + vectors([-np.array(extent), extent])
+    model = b"".join([
+        pack("<7f", 0, 0, 0, *extent, float(np.linalg.norm(extent))),
+        _bulk_array(12, vectors(_DIRECTIONS)), _bulk_array(12, vectors(corners)), _bulk_array(64, nodes),
+        pack("<2i", ref, 6), surfaces, _bulk_array(24, vertices), pack("<3i", 4, 0, polys),
+        _bulk_array(4, hull), pack("<2i", 4, 0), pack("<2i", 1, 0), pack("<2i", 4, 0), pack("<3i", 8, 36, 0),
+        guid, pack("<i", 1), _LIGHTMASS])
+
+    def polygons(none):
+        """`none`: the name None, which only the package can encode."""
+        return pack("<3i", 6, 6, polys) + b"".join(b"".join([
+            vectors(corners[side[0]]), vectors(_DIRECTIONS[list(axes)]), pack("<i", 4), vectors(corners[list(side)]),
+            pack("<Ii", _VOLUME_FLAGS, 0), none, pack("<3i", 0, i, -1), pack("<fi", 32.0, 3), _LIGHTMASS, none])
+            for i, (side, axes) in enumerate(zip(_SIDES, _SIDE_AXES)))
+    return model, polygons
+
+
+def _box_collision(p, extent):
+    """The BrushAggGeom property for the same box: one convex shape, with what PhysX and Unreal look up in it."""
+    corners = _CORNERS[[1, 7, 6, 2, 3, 5, 4, 0]] * np.array(extent, np.float64)
+    triangles = [7, 2, 1, 7, 0, 2, 3, 7, 4, 3, 0, 7, 3, 2, 0, 3, 6, 2,
+                 5, 3, 4, 5, 6, 3, 6, 1, 2, 6, 5, 1, 5, 7, 1, 5, 4, 7]
+    # Planes are stored W first. Here they hold the corners' coordinates, 4 corners at a time.
+    grouped = corners.reshape(2, 4, 3).transpose(0, 2, 1)[:, :, [3, 0, 1, 2]]
+    faces = np.array([(1, 0, 0), (0, -1, 0), (0, 0, 1), (-1, 0, 0), (0, 1, 0), (0, 0, -1)], np.float64)
+    planes = np.column_stack([np.abs(faces) @ np.array(extent), faces])
+    floats = lambda name, values: p.array(name, len(values), np.asarray(values, "<f4").tobytes())
+    shape = b"".join([
+        floats("VertexData", corners), floats("PermutedVertexData", grouped.reshape(6, 4)),
+        p.array("FaceTriData", 36, pack("<36i", *triangles)),
+        floats("EdgeDirections", [(0, 0, 1), (0, 1, 0), (1, 0, 0)]), floats("FaceNormalDirections", faces[:3]),
+        floats("FacePlaneData", planes),
+        p.struct("ElemBox", "Box", pack("<6fB", *(-e for e in extent), *extent, 1)), p.name("None")])
+    return p.struct("BrushAggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, shape)])
+
+
+def _goals(p, level, goals):
+    """A goal is a volume, with settings that point to the spot where a ball enters."""
+    actors = []
+    for i, goal in enumerate(goals):
+        volume = p.export(p.class_("tagame", "GoalVolume_TA"), level, f"GoalVolume_TA_{i}", ACTOR)
+        settings = p.export(p.class_("tagame", "Goal_TA"), volume, f"Goal_TA_{i}", INNER,
+                            p.default("tagame", "GoalVolume_TA", "Goal_TA", "DefaultGoal", "tagame"))
+        component = p.export(p.class_("Engine", "BrushComponent"), volume, f"BrushComponent_{i}", INNER,
+                             p.default("tagame", "GoalVolume_TA", "BrushComponent", "BrushComponent0"))
+        model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
+        polys = p.export(p.class_("Engine", "Polys"), model, f"Polys_{i}", INNER)
+        mouth = p.export(p.class_("tagame", "PointInSpace_TA"), level, f"PointInSpace_TA_{i}", ACTOR)
+
+        p.fill_actor(volume, [
+            p.object("Goal", settings), p.object("Brush", model), p.object("BrushComponent", component),
+            p.vector("Location", goal.location), p.rotator("Rotation", goal.rotation),
+            p.name_("Tag", "GoalVolume_TA"), p.object("CollisionComponent", component)])
+        p.fill_component(settings, [
+            p.object("GoalOrientation", mouth), p.byte("TeamNum", goal.team),
+            # The game crashes on a goal if it's missing
+            p.string("GoalIndicatorArchetype", "GoalIndicator_TA'gameinfo_soccar_SF.archetypes.Misc.GoalIndicator'"),
+            p.bool("bNoGoalIndicator", not goal.indicator),
+            p.bool("bOnlyGoalsFromDirection", goal.only_from_direction), p.bool("bEnabled", goal.enabled),
+            p.object("GoalDirection", mouth), p.int("PointsToAward", goal.points)])
+        native, polygons = _box_model(model, polys, goal.extent, p.new_guid())
+        p.fill_object(model, native=native)
+        p.fill_object(polys, native=polygons(p.name("None")))
+        p.fill_component(component, [p.object("Brush", model), _box_collision(p, goal.extent),
+                                     p.object("ReplacementPrimitive", 0)], pack("<i", 0))
+        p.fill_actor(mouth, [p.vector("Location", goal.mouth), p.rotator("Rotation", goal.mouth_rotation),
+                             p.name_("Tag", "PointInSpace_TA")])
+        actors += [volume, mouth]
+    return actors
+
+
+# What the game calls things, and how long a boost takes to come back
+_BOOSTS = {"Pad": ("BoostType_Pad", 4.0, "BoostPad_Small"), "Pill": ("BoostType_Pill", 10.0, "BoostPad_Large")}
+
+
+def _boosts(p, level, boosts):
+    """A pickup, which refers to the actor with its effects, and a mesh that is only there for show."""
+    actors = []
+    for i, boost in enumerate(boosts):
+        boost_type, delay, mesh = _BOOSTS[boost.kind]
+        archetypes, archetype = "HoopsStadium_P.archetypes.vehiclepickup", f"VehiclePickup_Boost{boost.kind}"
+        pickup_archetype = ("tagame", "VehiclePickup_Boost_TA", archetype)
+        placed = [p.rotator("Rotation", boost.rotation)]
+        if any(abs(s - 1) > 1e-6 for s in boost.scale):
+            placed.append(p.vector("DrawScale3D", boost.scale))
+
+        effects = p.export(p.class_("tagame", "FXActor_TA"), level, f"FXActor_TA_{i}", ACTOR, p.asset(
+            "Park_P.pickup_boost", ("tagame", "FXActor_TA", f"Boost{boost.kind}_FXActor")))
+        no_delete = [p.bool("bNoDelete", True)] if boost.kind == "Pad" else []      # as in UDK's maps
+        p.fill_actor(effects, [p.vector("Location", boost.effects), *placed, *no_delete,
+                               p.name_("Tag", "FXActor_TA")])
+
+        pickup = p.export(p.class_("tagame", "VehiclePickup_Boost_TA"), level, f"VehiclePickup_Boost_TA_{i}", ACTOR,
+                          p.asset(archetypes, pickup_archetype))
+        # Maps saved by UDK have both: the archetype's cylinder to collide with, and a plain one
+        cylinders = [p.export(p.class_("Engine", "CylinderComponent"), pickup, f"CylinderComponent_{n}", INNER, parent)
+                     for n, parent in enumerate((p.asset(archetypes, pickup_archetype, (
+                         "Engine", "CylinderComponent", "DefaultCollisionCylinder")), 0))]
+        for cylinder in cylinders:
+            p.fill_component(cylinder, [p.object("ReplacementPrimitive", 0), p.lighting_channels("Dynamic")])
+        p.fill_actor(pickup, [
+            p.float("BoostAmount", boost.amount), p.enum("BoostType", "EBoostType", boost_type),
+            p.float("RespawnDelay", delay), p.object("FXActor", effects), p.object("CylinderComponent", cylinders[1]),
+            p.vector("Location", boost.pickup), *placed, p.name_("Tag", "VehiclePickup_Boost_TA"),
+            p.object("CollisionComponent", cylinders[0])])
+
+        base = p.export(p.class_("Engine", "StaticMeshActor"), level, f"BoostBase_{i}", ACTOR)
+        component = p.export(p.class_("Engine", "StaticMeshComponent"), base, "StaticMeshComponent_0", INNER,
+                             p.default("Engine", "StaticMeshActor", "StaticMeshComponent", "StaticMeshComponent0"))
+        p.fill_actor(base, [p.object("StaticMeshComponent", component), p.vector("Location", boost.mesh), *placed,
+                            p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
+        p.fill_component(component, [
+            p.object("StaticMesh", p.asset("HoopsStadium_P.pickup_boost", ("Engine", "StaticMesh", mesh))),
+            p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
+            p.lighting_channels("Static", "Dynamic")], pack("<i", 0))
+        actors += [pickup, effects, base]
+    return actors
+
+
 def write_map(m):
     """The bytes of a .udk file."""
     p = _Package()
     engine, game = (lambda n: p.class_("Engine", n)), (lambda n: p.class_("tagame", n))
-    channels = lambda *names: p.struct("LightingChannels", "LightingChannelContainer",
-                                       [p.bool(n, True) for n in ("bInitialized", *names)])
+    channels = p.lighting_channels
 
     world = p.export(engine("World"), 0, "TheWorld", INNER)
     level = p.export(engine("Level"), world, "PersistentLevel", INNER)
@@ -516,6 +700,8 @@ def write_map(m):
             channels("Static"), *material], pack("<i", 0))
         mesh_actors.append(actor)
 
+    goals, boosts = _goals(p, level, m.goals), _boosts(p, level, m.boosts)
+
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
     p.fill_object(map_info, [p.enum("MirrorFieldType", "EMirrorFieldType", world_settings.mirror_type),
@@ -527,7 +713,7 @@ def write_map(m):
         p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     p.fill_object(sequence)
-    actors = [info, brush, *spawns, pylon, *lights, *mesh_actors]       # the first two have fixed places
+    actors = [info, brush, *spawns, pylon, *goals, *boosts, *lights, *mesh_actors]     # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL

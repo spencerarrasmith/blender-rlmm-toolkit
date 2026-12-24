@@ -3,7 +3,7 @@
 import bpy
 
 from . import icons
-from .add_objects import PLAYER_SPAWN, PYLON, TYPE_KEY
+from .add_objects import BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, PYLON, TYPE_KEY
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
@@ -18,17 +18,39 @@ def _draw_pylon(layout, settings):
     layout.prop(settings, "field_extent")
 
 
+def _draw_goal(layout, settings):
+    layout.prop(settings, "team_num")
+    layout.prop(settings, "points_to_award")
+    layout.prop(settings, "goal_enabled")
+    layout.prop(settings, "no_goal_indicator")
+    layout.prop(settings, "only_goals_from_direction")
+
+
+def _draw_boost_pad(layout, settings):
+    layout.prop(settings, "pad_boost_amount")
+
+
+def _draw_boost_pill(layout, settings):
+    layout.prop(settings, "pill_boost_amount")
+
+
 def _draw_physical_material(layout, settings):
     layout.prop(settings, "sticky_wheels")
+
+
+_MARKER_SECTIONS = {
+    PLAYER_SPAWN: ("Player Spawn", _draw_player_spawn),
+    PYLON: ("Pylon", _draw_pylon),
+    GOAL: ("Goal", _draw_goal),
+    BOOST_PAD: ("Boost Pad", _draw_boost_pad),
+    BOOST_PILL: ("Boost Pill", _draw_boost_pill)}
 
 
 def _sections(obj):
     """(title, draw function) of each section that applies to the object."""
     marker = obj.get(TYPE_KEY)
-    if marker == PLAYER_SPAWN:
-        return [("Player Spawn", _draw_player_spawn)]
-    if marker == PYLON:
-        return [("Pylon", _draw_pylon)]
+    if marker in _MARKER_SECTIONS:
+        return [_MARKER_SECTIONS[marker]]
     if obj.type in MESH_TYPES:
         return [("Physical Material", _draw_physical_material)]
     return []
