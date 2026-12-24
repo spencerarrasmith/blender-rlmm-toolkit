@@ -16,6 +16,7 @@ from . import icons
 from .udk_writer import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
+VERSION_KEY, VERSION = "rlmm_version", 1        # raise it when the groups change, so that files get the new ones
 MENU = "Rocket League"                  # the menu's name, and what it has there instead
 
 
@@ -54,13 +55,17 @@ class _Builder:
         return node.outputs[0]
 
     def vertex_color(self):
-        """Color and alpha of the active color attribute. A mesh without one counts as white, as in Unreal."""
+        """Color and alpha of the active color attribute. A mesh without one counts as white, as in Unreal.
+
+        Without one, Blender's node is black, and its alpha differs between EEVEE and Cycles. So this looks at the
+        mesh's own count: the index is -1 without any. Alpha is 0 for objects that don't have such an index."""
         node = self.node("ShaderNodeVertexColor")
         channels = self.node("ShaderNodeSeparateColor", node.outputs["Color"]).outputs
-        total = self.math('ADD', self.math('ADD', channels[0], channels[1]),
-                          self.math('ADD', channels[2], node.outputs["Alpha"]))
-        missing = self.math('LESS_THAN', total, 1e-4)
-        return [self.math('ADD', value, missing) for value in (*channels, node.outputs["Alpha"])]
+        index = self.node("ShaderNodeAttribute", attribute_type='OBJECT',
+                          attribute_name="color_attributes.render_color_index").outputs
+        painted = self.math('MULTIPLY', self.math('GREATER_THAN', index["Fac"], -0.5), index["Alpha"])
+        missing = self.math('SUBTRACT', 1.0, painted)
+        return [self.math('MULTIPLY_ADD', value, painted, missing) for value in (*channels, node.outputs["Alpha"])]
 
     def output(self, shader):
         self.tree.links.new(shader.outputs[0], self.node("NodeGroupOutput").inputs[0])
@@ -122,11 +127,37 @@ _NODES = {
     "LevelColorationLitMaterial": _level_coloration_lit, "LevelColorationUnlitMaterial": _level_coloration_unlit}
 
 
-def _texture_default(name):
+def _texture_default(parent, name):
     """What to show where there's no texture."""
     if name.startswith("Normal"):
         return 0.5, 0.5, 1.0, 1.0       # flat
-    return (0.5, 0.5, 0.5, 1.0) if name.startswith("Diffuse") else (0.0, 0.0, 0.0, 1.0)
+    # The four are added up, so the ones without a texture have to be black
+    gray = name == "Diffuse" or name == "Diffuse2" and parent != "VertexPaint_4Tex"
+    return (0.5, 0.5, 0.5, 1.0) if gray else (0.0, 0.0, 0.0, 1.0)
+
+
+def _add_nodes(tree):
+    tree.nodes.clear()
+    _NODES[tree[GROUP_KEY]](_Builder(tree))
+    for column, node in enumerate(tree.nodes):
+        node.location = 200 * (column // 6), -180 * (column % 6)
+    tree[VERSION_KEY] = VERSION
+
+
+def _update_group(tree):
+    """Bring a group from an older version of the add-on up to date, and the inputs that nobody changed."""
+    nodes = [node for material in bpy.data.materials if material.node_tree and not material.library
+             for node in material.node_tree.nodes if node.bl_idname == "ShaderNodeGroup" and node.node_tree == tree]
+    for name, parameter in PARENT_MATERIALS[tree[GROUP_KEY]].parameters.items():
+        socket = tree.interface.items_tree.get(name)
+        if parameter.kind != TEXTURE or socket is None:
+            continue
+        old, new = tuple(socket.default_value), _texture_default(tree[GROUP_KEY], name)
+        for node in nodes if old != new else ():
+            if tuple(node.inputs[name].default_value) == old:
+                node.inputs[name].default_value = new
+        socket.default_value = new
+    _add_nodes(tree)
 
 
 def _add_group(parent):
@@ -141,12 +172,10 @@ def _add_group(parent):
         elif parameter.kind == VECTOR:
             kind, default = "NodeSocketVector", parameter.default[:3]
         else:
-            kind, default = "NodeSocketColor", _texture_default(name)
+            kind, default = "NodeSocketColor", _texture_default(parent, name)
         socket = tree.interface.new_socket(name, in_out='INPUT', socket_type=kind)
         socket.default_value = default
-    _NODES[parent](_Builder(tree))
-    for column, node in enumerate(tree.nodes):
-        node.location = 200 * (column // 6), -180 * (column % 6)
+    _add_nodes(tree)
     return tree
 
 
@@ -166,9 +195,13 @@ def ensure_menu(*_):
     """Add the menu if this file doesn't have it. Blender doesn't save it, as no material keeps using it."""
     if _find_group(MENU) is None:
         _add_menu()
-    for tree in bpy.data.node_groups:           # from before there was a menu
-        if tree.get(GROUP_KEY) in PARENT_MATERIALS and not tree.name.startswith(".") and not tree.library:
+    for tree in bpy.data.node_groups:
+        if tree.get(GROUP_KEY) not in PARENT_MATERIALS or tree.library:
+            continue
+        if not tree.name.startswith("."):       # from before there was a menu
             tree.name = "." + tree.name
+        if tree.get(VERSION_KEY, 0) < VERSION:
+            _update_group(tree)
     apply_choices()
 
 
