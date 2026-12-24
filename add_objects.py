@@ -9,6 +9,8 @@ from pathlib import Path
 import bpy
 from bpy_extras.object_utils import AddObjectHelper, object_data_add
 
+from . import icons
+
 ASSET_LIBRARY = Path(__file__).parent / "assets" / "rlmm_assets.blend"
 
 TYPE_KEY = "rlmm_type"          # the custom property that says what an object is, whatever it's renamed to
@@ -74,7 +76,7 @@ class RLMM_MT_add(bpy.types.Menu):
 
 def _draw_menu(self, context):
     self.layout.separator()
-    self.layout.menu(RLMM_MT_add.bl_idname, icon='META_BALL')
+    self.layout.menu(RLMM_MT_add.bl_idname, icon_value=icons.logo())
 
 
 _classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_MT_add)

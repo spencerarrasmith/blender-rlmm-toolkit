@@ -6,6 +6,7 @@ object.
 """
 import bpy
 
+from . import icons
 from .add_objects import PLAYER_SPAWN, PYLON, TYPE_KEY
 
 
@@ -18,6 +19,9 @@ class _MarkerPanel:
     @classmethod
     def poll(cls, context):
         return context.object is not None and context.object.get(TYPE_KEY) == cls.marker_type
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon_value=icons.logo())
 
     def draw(self, context):
         self.layout.label(text="No settings yet")
