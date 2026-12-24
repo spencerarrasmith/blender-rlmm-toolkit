@@ -16,20 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # A mismatch would publish an add-on that reports the wrong version in Blender.
-      - name: Check the tag against blender_manifest.toml
+      # The tag decides the version, so blender_manifest.toml needn't be edited for a release.
+      - name: Set the version from the tag
         run: |
           test -f __init__.py
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml", "rb"))["version"])')
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in blender_manifest.toml"
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not a version like 1.2.3"
             exit 1
           fi
+          sed -i "s/^version = .*/version = \"$version\"/" blender_manifest.toml
+          grep -qx "version = \"$version\"" blender_manifest.toml
           echo "ZIP=rlmm_toolkit-$version.zip" >> "$GITHUB_ENV"
 
-      # Everything committed, except dotfiles and tests.
+      # Everything committed plus the new version, except dotfiles and tests.
       - name: Build the zip
-        run: git archive --format=zip --output="$ZIP" HEAD -- . ':(exclude).*' ':(exclude)test'
+        run: |
+          git add blender_manifest.toml
+          git archive --format=zip --output="$ZIP" "$(git write-tree)" -- . ':(exclude).*' ':(exclude)test'
 
       - name: Publish the release
         env:

@@ -284,13 +284,15 @@ def _collision_tree(positions, triangles):
 
 
 def _streaming_factor(positions, uv, triangles):
-    """World units per unit of UV."""
-    a, b, c = (positions[triangles[:, k]].astype(np.float64) for k in range(3))
-    world = np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()
-    p, q, r = (uv[triangles[:, k]].astype(np.float64) for k in range(3))
-    q, r = q - p, r - p
-    texture = np.abs(q[:, 0] * r[:, 1] - q[:, 1] * r[:, 0]).sum()
-    return float(np.sqrt(world / texture)) if texture > 1e-12 else 0.0
+    """World units per unit of UV, the way UDK picks it: the lower quartile over all triangles."""
+    corners, coords = positions[triangles].astype(np.float64), uv[triangles].astype(np.float64)
+    world = np.linalg.norm(corners[:, 1:] - corners[:, :1], axis=2)     # the two edges at the first corner
+    texture = np.linalg.norm(coords[:, 1:] - coords[:, :1], axis=2)
+    mapped = texture.prod(axis=1) > 1e-16
+    if not mapped.any():
+        return 0.0
+    ratios = np.sort((world[mapped] / texture[mapped]).max(axis=1))[::-1]
+    return float(ratios[int(len(ratios) * 0.75)])
 
 
 # FStaticMeshTriangle: the source geometry, which UDK rebuilds the mesh from
@@ -357,11 +359,11 @@ def _static_mesh(mesh, guid):
 
 # ------------------------------------------------------------------ the map
 
-def _empty_model(ref, polys, guid):
-    """Native data of a BSP model with nothing in it."""
+def _empty_model(ref, polys, linked, guid):
+    """Native data of a BSP model with nothing in it. Linked is set on the builder brush only."""
     return b"".join([
         bytes(28), pack("<6i", 12, 0, 12, 0, 64, 0), pack("<4i", ref, 0, 24, 0), pack("<3i", 4, 0, polys),
-        pack("<4i", 4, 0, 4, 0), pack("<2i", 1, 1), pack("<2i", 4, 0), pack("<3i", 0, 36, 0),
+        pack("<4i", 4, 0, 4, 0), pack("<2i", 1, linked), pack("<2i", 4, 0), pack("<3i", 0, 36, 0),
         guid, pack("<i", 0)])
 
 
@@ -382,7 +384,7 @@ def write_map(m):
     for model_name, outer in (("Model_0", level), ("Brush", 0)):
         model = p.export(engine("Model"), outer, model_name, INNER)
         polys = p.export(engine("Polys"), outer, f"Polys_{len(models)}", INNER)
-        p.fill_object(model, native=_empty_model(model, polys, p.new_guid()))
+        p.fill_object(model, native=_empty_model(model, polys, outer == 0, p.new_guid()))
         p.fill_object(polys, native=pack("<3i", 0, 0, polys))
         models.append(model)
     brush = p.export(engine("Brush"), level, "Brush_0", EDITOR_ACTOR)
