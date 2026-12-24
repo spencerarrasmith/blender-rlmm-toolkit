@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File > Export > RLMM Toolkit Map (.udk): turns the scene into a Map for udk_writer.
+"""File > Export > RLMM Toolkit Map (.udk): turns the scene into a Map for udk_package.
 
 Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated throughout. That
 also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
@@ -17,11 +17,13 @@ from bpy.props import StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import kismet, materials, textures, udk_writer as udk
-from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, DROPSHOT_TILE,
-                          DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POINT_IN_SPACE,
-                          POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
+from . import kismet, materials, physical_materials, textures, udk_classes as udk, udk_package
+from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
+                          DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
+                          POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
 from .settings import LOOKS
+from .udk_definitions import (LIGHTING_CHANNELS, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
+                              POST_PROCESS_SWITCHES, TEXTURE)
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
@@ -105,7 +107,7 @@ def _meshes(obj, transform, scale, name, taken):
         slots = np.clip(read(mesh.loop_triangles, "material_index", 1, np.int32)[:, 0], 0, len(slot_materials) - 1)
         # Textures go by the first one, which in Blender is the one marked for rendering
         layers = sorted(mesh.uv_layers, key=lambda layer: not layer.active_render)
-        uvs = [read(layer.uv, "vector", 2) for layer in layers[:udk.MAX_UV_CHANNELS]]
+        uvs = [read(layer.uv, "vector", 2) for layer in layers[:MAX_UV_CHANNELS]]
         colors = np.zeros((len(corner_vertex), 0), np.uint8)
         if 0 <= mesh.color_attributes.render_color_index < len(mesh.color_attributes):
             attribute = mesh.color_attributes[mesh.color_attributes.render_color_index]
@@ -138,8 +140,8 @@ def _meshes(obj, transform, scale, name, taken):
                            colors], axis=1).astype(np.int64)
     batches = [slice(None)]
     joined = np.column_stack([np.repeat(slots, 3), keys[corners.ravel()]])
-    if len(np.unique(joined, axis=0)) > udk.MAX_VERTICES:
-        size = udk.MAX_VERTICES // 3
+    if len(np.unique(joined, axis=0)) > MAX_VERTICES:
+        size = MAX_VERTICES // 3
         batches = [slice(i, i + size) for i in range(0, len(corners), size)]
     result = []
     for batch in batches:
@@ -302,8 +304,8 @@ class _Materials:
                 values, unusable = materials.read_parameters(node)
                 parent = node.node_tree[materials.GROUP_KEY]
                 self.unusable.update(f"{material.name}: {name}" for name in unusable)
-                for name, parameter in udk.PARENT_MATERIALS[parent].parameters.items():
-                    if parameter.kind == udk.TEXTURE and name in values:
+                for name, parameter in PARENT_MATERIALS[parent].parameters.items():
+                    if parameter.kind == TEXTURE and name in values:
                         values[name] = self.texture(values[name], normal=name.startswith("Normal"))
                 self.converted[material] = udk.Material(_identifier(material.name, self.taken), parent, values)
         return self.converted[material]
@@ -372,7 +374,7 @@ def _shadows_and_channels(settings):
         "shadow_quality": settings.shadow_filter_quality,
         # Half a step more, because UDK rounds down when it shows a color
         "shadow_color": tuple(min((value * 255 + 0.5) / 255, 1.0) ** 2.2 for value in settings.mod_shadow_color),
-        "channels": tuple(name for name, on in zip(udk.LIGHTING_CHANNELS, settings.lighting_channels) if on)}
+        "channels": tuple(name for name, on in zip(LIGHTING_CHANNELS, settings.lighting_channels) if on)}
 
 
 def _swag_light(obj, matrix, scale):
@@ -420,6 +422,26 @@ def _light(obj, matrix, scale):
         result.outer_angle = math.degrees(light.spot_size) / 2
         result.inner_angle = result.outer_angle * (1 - light.spot_blend)
     return result
+
+
+# ------------------------------------------------------------------ cameras and reflections
+
+def _camera(obj, matrix, scale, scene):
+    # The corners of the picture, one unit in front of a perspective camera. This takes the scene's format into account
+    corners = obj.data.view_frame(scene=scene)
+    width = max(corner.x for corner in corners) - min(corner.x for corner in corners)
+    turn = matrix.to_3x3()
+    return udk.Camera(
+        tuple(_mirror(matrix.translation) * scale),
+        _rotator(_mirror(turn @ Vector((0, 0, -1))), _mirror(turn @ Vector((0, 1, 0)))),
+        math.degrees(2 * math.atan2(width / 2, -corners[0].z)) if obj.data.type == 'PERSP' else 90.0)
+
+
+def _cube_capture(obj, location):
+    settings = obj.original.rlmm
+    chain = settings.capture_post_process
+    return udk.CubeCapture(tuple(location), settings.capture_target, "" if chain == 'NONE' else chain,
+                           settings.capture_frame_rate, settings.capture_near_plane, settings.capture_far_plane)
 
 
 # ------------------------------------------------------------------ volumes, goals and boosts
@@ -481,7 +503,7 @@ def _volume(obj, marker, matrix, scale):
         changed.append(("Scene_InterpolationDuration", "float", settings.look_duration))
         names = {name for name, *_ in changed}
         # Unreal changes most things unless told not to
-        switches = [(f"bOverride_{name}", "bool", name in names) for name in udk.POST_PROCESS_SWITCHES]
+        switches = [(f"bOverride_{name}", "bool", name in names) for name in POST_PROCESS_SWITCHES]
         values = [("Priority", "float", settings.look_priority),
                   ("bOverrideWorldPostProcessChain", "bool", settings.look_override_chain),
                   ("Settings", {"struct": "PostProcessSettings"}, [*switches, *changed]),
@@ -516,14 +538,22 @@ def _boost(obj, marker, matrix, scale, material):
 
 # ------------------------------------------------------------------ actors with meshes
 
-def _mesh_actor(marker, settings):
+def _surface(material, taken):
+    """The udk.Surface for a physical material."""
+    return udk.Surface(
+        _identifier(material.name, taken), material.sticky_wheels, material.consider_for_ground,
+        round(material.ground_tolerance_z, 6), round(material.tire_friction_scale, 6),
+        material.ak_switch_value.strip() if material.ak_switch_value.isascii() else "")
+
+
+def _mesh_actor(marker, settings, surface):
     """What udk.MeshActor calls the object's settings."""
     if marker == DROPSHOT_TILE:
         return {"kind": "BreakOutActor_Platform_TA", "team": settings.tile_team,
                 "max_damage": settings.tile_max_damage}
     if settings.actor_type in {'InterpActor', 'CarDemoActor_TA'}:
         return {"kind": settings.actor_type, "hidden": settings.hidden_game}
-    return {"sticky": settings.sticky_wheels, "channel": settings.rb_channel,
+    return {"surface": surface, "channel": settings.rb_channel,
             "block_rigid_body": settings.block_rigid_body, "disable_all_rigid_body": settings.disable_all_rigid_body,
             "ball_indicator": settings.show_ball_indicator}
 
@@ -588,15 +618,18 @@ def scene_to_map(context, name):
     for obj in context.objects_in_mode:
         obj.update_from_editmode()
     materials.apply_choices()
+    physical_materials.upgrade()
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
+    cameras, captures = [], []
     tiles = []                          # (udk.MeshActor, size)
     placed = {}                         # {object: what it is in the map}, for Kismet
     floor_actors = []                   # what cars drive on when a tile is gone
     kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
-    shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
+    shared, taken = {}, {"theworld", "brush"}
+    surfaces = {None: None}             # {physical material: udk.Surface}
     looks = _Materials(taken)
 
     depsgraph = context.evaluated_depsgraph_get()
@@ -609,7 +642,7 @@ def scene_to_map(context, name):
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
         source = instance.parent.original if instance.is_instance else None
-        before = spawns, pylons, boosts, lights, volumes, actors
+        before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures
         counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
@@ -620,8 +653,9 @@ def scene_to_map(context, name):
             pylons.append(udk.Pylon(tuple(location + Vector((0, 0, PYLON_HEIGHT))),
                                     tuple(v * scale for v in settings.field_size),
                                     tuple(v * scale for v in settings.field_extent)))
-        elif marker == POINT_IN_SPACE:
-            points[source, obj.original] = _point(matrix.translation, turn, scale)
+        elif marker in (POINT_IN_SPACE, PATH_NODE):
+            point = points[source, obj.original] = _point(matrix.translation, turn, scale)
+            point.moves = marker == PATH_NODE
         elif marker in (GOAL, *BOOSTS, *VOLUMES):
             if min(abs(s) for s in matrix.to_scale()) < 1e-6:
                 warnings.append(f"{obj.name}: scaled to nothing, skipped")
@@ -638,13 +672,26 @@ def scene_to_map(context, name):
                 boosts.append(_boost(obj, marker, matrix, scale, looks.of_boost(obj, marker)))
         elif marker == SWAG_LIGHT:
             lights += _swag_light(obj, matrix, scale)
+        elif marker == CUBE_CAPTURE:
+            captures.append(_cube_capture(obj, location))
+        elif obj.type == 'CAMERA':
+            if settings.camera_actor:
+                cameras.append(_camera(obj, matrix, scale, context.scene))
+                if obj.data.type != 'PERSP':
+                    warnings.append(f"{obj.name}: the game's cameras always have perspective, exported with a field "
+                                    "of view of 90 degrees")
         elif obj.type == 'LIGHT':
             if obj.data.type not in LIGHT_KINDS:
                 warnings.append(f"{obj.name}: {obj.data.type.title()} lights have no Unreal equivalent, skipped")
             elif light := _light(obj, matrix, scale):
                 lights.append(light)
         elif obj.type == 'MESH':                                # curves, text and such come up as meshes too
-            traits = _mesh_actor(marker, settings)
+            if (physical := settings.physical_material) not in surfaces:
+                surfaces[physical] = _surface(physical, taken)
+                if not physical.ak_switch_value.isascii():
+                    warnings.append(f"{physical.name}: an Ak Switch Value can only have plain letters, left out")
+            surface = surfaces[physical]
+            traits = _mesh_actor(marker, settings, surface)
             follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
             solid = "heavy" if follow else "convex" if marker else ""
             _, rotation, size = matrix.decompose()
@@ -680,7 +727,7 @@ def scene_to_map(context, name):
             actors += made
             if follow:
                 kactors += [(udk.MeshActor(actor.mesh, *placing, kind="KActor", hidden=True,
-                                           sticky=settings.sticky_wheels), actor) for actor in made]
+                                           surface=surface), actor) for actor in made]
             if marker == DROPSHOT_TILE:
                 tiles += [(actor, max(size)) for actor in made]
                 if settings.tile_car_collision:
@@ -695,7 +742,7 @@ def scene_to_map(context, name):
                         channel="RBCC_VehicleBlocker") for mesh in floors]
         if not source:
             made = [items[count] for items, count in zip(before, counts) if len(items) > count]
-            made += [points[None, obj.original]] if marker == POINT_IN_SPACE else []
+            made += [points[None, obj.original]] if marker in (POINT_IN_SPACE, PATH_NODE) else []
             placed.update({obj.original: item for item in made})
 
     made_points, used = [], {}
@@ -741,7 +788,8 @@ def scene_to_map(context, name):
     actors += [kactor for kactor, _ in kactors] + floor_actors
     return udk.Map(name, pylons[0], spawns, actors, lights, all_points, goals, boosts, udk.WorldSettings(
         tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes, levels), warnings
+        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training), volumes, nodes, levels,
+        cameras, captures), warnings
 
 
 class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
@@ -756,7 +804,7 @@ class RLMM_OT_export_udk(bpy.types.Operator, ExportHelper):
         path = Path(bpy.path.abspath(self.filepath))
         try:
             scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()))
-            data = udk.write_map(scene_map)
+            data = udk_package.write_map(scene_map)
             path.write_bytes(data)
         except (ExportError, OSError) as error:
             self.report({'ERROR'}, str(error))

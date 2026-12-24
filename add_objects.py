@@ -22,9 +22,11 @@ PLAYER_SPAWN = "PLAYER_SPAWN"
 PYLON = "PYLON"
 GOAL = "GOAL"
 POINT_IN_SPACE = "POINT_IN_SPACE"
+PATH_NODE = "PATH_NODE"
 BOOST_PAD = "BOOST_PAD"
 BOOST_PILL = "BOOST_PILL"
 SWAG_LIGHT = "SWAG_LIGHT"
+CUBE_CAPTURE = "CUBE_CAPTURE"
 BLOCKING_VOLUME = "BLOCKING_VOLUME"
 DYNAMIC_TRIGGER_VOLUME = "DYNAMIC_TRIGGER_VOLUME"
 FORCE_VOLUME = "FORCE_VOLUME"
@@ -113,6 +115,21 @@ def _swag_light_mesh():
     return _shared_mesh("RLMM_SwagLight", make)
 
 
+def _cube_capture_mesh():
+    """A ball of three rings, because it looks in every direction."""
+    def make():
+        count, vertices, edges = 24, [], []
+        for axis in range(3):
+            first = len(vertices)
+            for i in range(count):
+                point = [0.0, 0.0, 0.0]
+                point[axis - 1], point[axis - 2] = (0.5 * turn(math.tau * i / count) for turn in (math.cos, math.sin))
+                vertices.append(point)
+                edges.append((first + i, first + (i + 1) % count))
+        return vertices, edges, []
+    return _shared_mesh("RLMM_CubeCapture", make)
+
+
 def _point_mesh():
     """The library's, with an arrow towards -Y, which is where it looks."""
     def make():
@@ -125,6 +142,17 @@ def _point_mesh():
             bpy.data.meshes.remove(body)
         return result
     return _shared_mesh("RLMM_PointInSpaceArrow", make)
+
+
+def _path_node_mesh():
+    """An octahedron with the same arrow as a Point In Space."""
+    def make():
+        size = 0.25
+        tips = [tuple(sign * size * (axis == k) for k in range(3)) for axis in range(3) for sign in (1, -1)]
+        arrow, edges = _arrow(1, -1, size, size + 1.0, len(tips))
+        return tips + arrow, edges, [(y, x, z) if (x + y + z) % 2 else (x, y, z)
+                                     for x in (0, 1) for y in (2, 3) for z in (4, 5)]
+    return _shared_mesh("RLMM_PathNode", make)
 
 
 def _tile_mesh():
@@ -245,6 +273,16 @@ class RLMM_OT_add_point_in_space(_AddMarker, bpy.types.Operator):
         return _point_mesh()
 
 
+class RLMM_OT_add_path_node(_AddMarker, bpy.types.Operator):
+    """Add a Point In Space that Kismet can move while the map runs"""
+    bl_idname = "rlmm.add_path_node"
+    bl_label = "Dynamic PathNode"
+    marker_type = PATH_NODE
+
+    def mesh(self):
+        return _path_node_mesh()
+
+
 class RLMM_OT_add_boost_pad(_AddMarker, bpy.types.Operator):
     """Add a small boost pad"""
     bl_idname = "rlmm.add_boost_pad"
@@ -269,6 +307,35 @@ class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
 
     def mesh(self):
         return _swag_light_mesh()
+
+
+class RLMM_OT_add_cube_capture(_AddMarker, bpy.types.Operator):
+    """Add a point that takes a picture of everything around it, for reflections on cars and shiny materials"""
+    bl_idname = "rlmm.add_cube_capture"
+    bl_label = "SceneCaptureCubeMapActor"
+    marker_type = CUBE_CAPTURE
+
+    def mesh(self):
+        return _cube_capture_mesh()
+
+
+class RLMM_OT_add_camera(AddObjectHelper, bpy.types.Operator):
+    """Add a Blender camera that also becomes a CameraActor in the map, for Kismet to refer to"""
+    bl_idname = "rlmm.add_camera"
+    bl_label = "Camera"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        camera = bpy.data.cameras.new(self.bl_label)
+        camera.angle = math.pi / 2                              # the game's own default
+        obj = object_data_add(context, camera, operator=self, name=self.bl_label)
+        obj.rotation_euler.x += math.pi / 2                     # looks ahead instead of down
+        obj.rlmm.camera_actor = True
+        return {'FINISHED'}
 
 
 class _AddVolume(_AddMarker):
@@ -369,25 +436,17 @@ def _menu(name, label, *entries):
     return type(name, (bpy.types.Menu,), {"bl_idname": name, "bl_label": label, "draw": draw})
 
 
-class RLMM_MT_add_light(bpy.types.Menu):
-    bl_idname = "RLMM_MT_add_light"
-    bl_label = "Light"
-
-    def draw(self, context):
-        _draw_swag_light(self, context)
-        self.layout.operator("object.light_add", text="PointLight", icon='LIGHT_POINT').type = 'POINT'
-        self.layout.operator("object.light_add", text="SpotLight", icon='LIGHT_SPOT').type = 'SPOT'
-
-
 _submenus = [
     (_menu("RLMM_MT_add_gameplay", "Gameplay", (RLMM_OT_add_player_spawn, 'USER'), (RLMM_OT_add_pylon, 'EMPTY_AXIS'),
            (RLMM_OT_add_boost_pad, 'MESH_CYLINDER'), (RLMM_OT_add_boost_pill, 'MESH_CAPSULE')), 'USER'),
-    (_menu("RLMM_MT_add_logic", "Logic", (RLMM_OT_add_point_in_space, 'EMPTY_SINGLE_ARROW')), 'NODETREE'),
+    (_menu("RLMM_MT_add_logic", "Logic", (RLMM_OT_add_point_in_space, 'EMPTY_SINGLE_ARROW'),
+           (RLMM_OT_add_path_node, 'DECORATE_KEYFRAME')), 'NODETREE'),
     (_menu("RLMM_MT_add_volume", "Volume", (RLMM_OT_add_goal, 'CUBE'), (RLMM_OT_add_blocking_volume, 'MOD_SOLIDIFY'),
            (RLMM_OT_add_dynamic_trigger_volume, 'ANIM'), (RLMM_OT_add_force_volume, 'FORCE_WIND'),
            (RLMM_OT_add_gravity_volume, 'FORCE_FORCE'), (RLMM_OT_add_post_process_volume, 'SHADERFX'),
            (RLMM_OT_add_trigger_volume, 'MOD_WIREFRAME')), 'CUBE'),
-    (RLMM_MT_add_light, 'LIGHT'),
+    (_menu("RLMM_MT_add_visual", "Visual", (RLMM_OT_add_swag_light, 'LIGHT_SUN'),
+           (RLMM_OT_add_cube_capture, 'MATSPHERE'), (RLMM_OT_add_camera, 'CAMERA_DATA')), 'HIDE_OFF'),
     (_menu("RLMM_MT_add_actor", "Actor", (RLMM_OT_add_car_demo_actor, 'AUTO'), (RLMM_OT_add_interp_actor, 'ANIM'),
            (RLMM_OT_add_dropshot_tile, 'MESH_CIRCLE')), 'OBJECT_DATA')]
 
@@ -401,17 +460,15 @@ class RLMM_MT_add(bpy.types.Menu):
             self.layout.menu(menu.bl_idname, icon=icon)
 
 
-def _draw_swag_light(self, context):
-    self.layout.operator(RLMM_OT_add_swag_light.bl_idname, icon_value=icons.logo())
-
-
 def _draw_menu(self, context):
     self.layout.separator()
     self.layout.menu(RLMM_MT_add.bl_idname, icon_value=icons.logo())
 
 
 _classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_point_in_space,
+            RLMM_OT_add_path_node,
             RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill, RLMM_OT_add_swag_light,
+            RLMM_OT_add_cube_capture, RLMM_OT_add_camera,
             RLMM_OT_add_blocking_volume, RLMM_OT_add_dynamic_trigger_volume, RLMM_OT_add_force_volume,
             RLMM_OT_add_gravity_volume, RLMM_OT_add_post_process_volume, RLMM_OT_add_trigger_volume,
             RLMM_OT_add_interp_actor, RLMM_OT_add_car_demo_actor, RLMM_OT_add_dropshot_tile,
@@ -422,11 +479,9 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     bpy.types.VIEW3D_MT_add.append(_draw_menu)
-    bpy.types.VIEW3D_MT_light_add.append(_draw_swag_light)
 
 
 def unregister():
-    bpy.types.VIEW3D_MT_light_add.remove(_draw_swag_light)
     bpy.types.VIEW3D_MT_add.remove(_draw_menu)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

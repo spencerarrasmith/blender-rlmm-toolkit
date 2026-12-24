@@ -11,331 +11,16 @@ native data whose layout depends on the class.
 """
 import hashlib
 import struct
-from dataclasses import dataclass, field
 
 import numpy as np
 
+from .udk_classes import GameMaterial, Material, Reference, Surface, Texture
+from .udk_definitions import (ACTOR, ASSET, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS, BOX_SIDES,
+                              BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, INNER, LIGHTING_CHANNELS, MATERIAL,
+                              MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS, PARENT_MATERIALS, PHYSX_DATA_VERSION,
+                              RAW_TRIANGLE, SCALAR, STREAMED, TEXTURE, VECTOR, VOLUME_FLAGS)
+
 pack = struct.pack
-
-# Object flags, as UDK sets them
-ACTOR = 0x0207000100000000              # has a script state frame
-INNER = 0x0007000100000000
-STREAMED = 0x0007000000000000
-EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
-EDITOR_INNER = 0x0004000100000000
-ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
-MATERIAL = 0x0007000500000000
-
-MAX_VERTICES = 65535                    # index buffers are 16-bit
-MAX_UV_CHANNELS = 4
-MAX_LEAF_TRIANGLES = 5
-MAX_TEXTURE_SIZE = 4096
-PHYSX_DATA_VERSION = 34079889
-STICKY_WALLS = "StickyWalls"
-
-
-# ------------------------------------------------------------------ the engine's materials
-
-SCALAR, VECTOR, TEXTURE = "Scalar", "Vector", "Texture"
-
-
-@dataclass
-class Parameter:
-    """Something a material instance can change. The guid is that of the expression it belongs to."""
-    kind: str
-    guid: str
-    default: object = None
-
-
-@dataclass
-class ParentMaterial:
-    """A material in the engine's EngineDebugMaterials package, by its name there."""
-    guid: str
-    parameters: dict
-
-
-_VERTEX_PAINT = {
-    "SpecularMultValue": Parameter(SCALAR, "D4D65423-43D76084-49B12DA4-677A6609", 1.0),
-    "SpecPower": Parameter(SCALAR, "E3E1940B-48CEEE17-CD632B90-B149EB05", 15.0),
-    "Emissive": Parameter(TEXTURE, "83DB6666-4F336C5B-EBC60AB4-2F4AB045"),
-    "EmissiveMultiply": Parameter(SCALAR, "FF470B90-42E67F6D-5E28CDBB-473F5F87", 10.0),
-    "NormalMultiply": Parameter(VECTOR, "4BA727E8-48652F4E-2683C5B9-7C0822D1", (1.0, 1.0, 1.0, 1.0))}
-
-PARENT_MATERIALS = {
-    # Diffuse2 to Diffuse by the vertices' alpha, times their color
-    "VertexPaint_2Tex_Color": ParentMaterial("905D5BA8-4836D1C5-FA121184-76FB3087", {
-        "Diffuse": Parameter(TEXTURE, "58E49976-497C1059-FBF50696-4A94CA86"),
-        "Diffuse2": Parameter(TEXTURE, "968C694F-41E7A9D0-B05477AF-CEC75175"),
-        "Normal": Parameter(TEXTURE, "5C3956C4-4C358858-AF034E91-6C9C27DA"),
-        "Normal2": Parameter(TEXTURE, "48D402D7-4E60FE46-4A4D569D-1A544867"),
-        "Spec": Parameter(TEXTURE, "3900E298-406195EE-947190A7-F5CA9242"), **_VERTEX_PAINT}),
-    # The sum of the four, times the vertices' red, green, blue and alpha
-    "VertexPaint_4Tex": ParentMaterial("9AD24AA6-454BDF74-16B867B9-7ACB5F10", {
-        "Diffuse": Parameter(TEXTURE, "F7031B51-4F96FCED-15BBE5A9-A38214D0"),
-        "Diffuse2": Parameter(TEXTURE, "91B61AC3-4A3EF175-2E66869E-9CEBAD08"),
-        "Diffuse3": Parameter(TEXTURE, "082438DD-4333E431-EB8AE9AB-4F505974"),
-        "Diffuse4": Parameter(TEXTURE, "5E0302EC-4FD1240B-D15CED9F-D80D23FE"),
-        "Normal": Parameter(TEXTURE, "02824343-4121F8C2-BA5273AA-6971CCFD"),
-        "Normal2": Parameter(TEXTURE, "F0157DF5-4188AD64-B8193281-D8799F34"),
-        "Normal3": Parameter(TEXTURE, "12F7829B-4F283F10-BCAD75B3-FA4E32EF"),
-        "Normal4": Parameter(TEXTURE, "86147938-4FF5C9B7-79A7F7B2-36982D58"),
-        "Spec": Parameter(TEXTURE, "3900E298-406195EE-947190A7-F5CA9242"), **_VERTEX_PAINT}),
-    "LevelColorationLitMaterial": ParentMaterial("666A8337-498B0A5F-8D7A0BBA-39A2D709", {
-        "Color": Parameter(VECTOR, "5222EDDE-4926B482-8A0D60A2-FC49F05B", (0.5, 0.5, 0.5, 0.0))}),
-    "LevelColorationUnlitMaterial": ParentMaterial("B7A32600-4C5C25D9-F0C1199C-89C84A94", {
-        "Color": Parameter(VECTOR, "5F85042F-4E921373-782FB1A2-7CF4356E", (1.0, 0.0, 0.0, 0.0))}),
-}
-
-
-# ------------------------------------------------------------------ what a map is made of
-
-@dataclass
-class Mesh:
-    """Triangles are clockwise seen from the front."""
-    name: str
-    positions: np.ndarray               # (vertices, 3)
-    normals: np.ndarray                 # (vertices, 3)
-    tangents: np.ndarray                # (vertices, 3)
-    binormal_signs: np.ndarray          # (vertices,) of -1 or 1
-    uvs: list                           # one (vertices, 2) array per channel, at least one
-    triangles: np.ndarray               # (triangles, 3)
-    sections: list                      # how many triangles have each material, in order
-    colors: np.ndarray = None           # (vertices, 4) of uint8 as blue, green, red, alpha, or none
-    hull: tuple = None                  # its collision as a convex shape: (vertices, triangles). None: every triangle
-    heavy: bool = False                 # for the hull
-    solid: bool = True                  # False: it never collides
-
-
-@dataclass
-class Texture:
-    name: str
-    width: int
-    height: int
-    format: str                         # a value of EPixelFormat
-    mips: list                          # (width, height, data), largest first
-    srgb: bool = True
-    normal: bool = False                # a normal map
-    mipmaps: bool = True                # False is UDK's TMGS_NoMipmaps
-
-
-@dataclass
-class Material:
-    """An instance of one of the PARENT_MATERIALS."""
-    name: str
-    parent: str
-    values: dict                        # floats, (r, g, b, a) and Textures by parameter name
-
-
-@dataclass
-class GameMaterial:
-    """One that comes with the game, so the map only refers to it."""
-    kind: str                           # "Material" or "MaterialInstanceConstant"
-    path: str                           # "Package.Group.Name"
-
-
-@dataclass
-class MeshActor:
-    mesh: Mesh
-    location: tuple
-    rotation: tuple = (0, 0, 0)
-    scale: tuple = (1.0, 1.0, 1.0)
-    sticky: bool = False                # wheels hold on to it
-    materials: list = field(default_factory=list)       # (Game)Material or None for each of the mesh's sections
-    channel: str = "RBCC_Default"       # a value of ERBCollisionChannel
-    block_rigid_body: bool = True
-    disable_all_rigid_body: bool = False
-    ball_indicator: bool = True
-    kind: str = "StaticMeshActor"       # or another key of _MESH_ACTORS
-    hidden: bool = False                # in the game
-    # Dropshot tiles
-    team: int = 0
-    max_damage: int = 2
-    neighbors: list = field(default_factory=list)       # other MeshActors
-    pieces: tuple = ()                  # Meshes: its collision, and an empty one
-
-
-# What light and objects can have in common: a light only reaches objects that share a channel with it
-LIGHTING_CHANNELS = ("BSP", "Static", "Dynamic", "CompositeDynamic", "Skybox", *(f"Unnamed_{i}" for i in range(1, 7)))
-LIGHT_CHANNELS = LIGHTING_CHANNELS[:4]  # the ones a light normally has
-
-
-@dataclass
-class Light:
-    kind: str                           # "PointLight", "SpotLight" or "DirectionalLight"
-    location: tuple
-    rotation: tuple                     # shines along its own +X
-    color: tuple                        # (r, g, b), 0 to 255
-    brightness: float
-    shadows: bool = True                # any at all
-    static_shadows: bool = True
-    dynamic_shadows: bool = True
-    shadow_quality: str = "SFQ_High"    # a value of EShadowFilterQuality
-    shadow_color: tuple = (0.342697,) * 3       # what shadows are multiplied by
-    channels: tuple = LIGHT_CHANNELS
-    radius: float = 1024.0              # point and spot
-    inner_angle: float = 0.0            # spot, degrees from the axis
-    outer_angle: float = 44.0
-    specular: float = None              # how much it shows in reflections. None leaves that to the game
-    icon_scale: float = 1.0             # of its icon in UDK
-
-
-@dataclass
-class Spawn:
-    location: tuple
-    rotation: tuple
-    team: int = 1
-    primary: bool = True
-
-
-@dataclass
-class Pylon:
-    location: tuple                     # the ball spawns here
-    field_size: tuple = (20000.0, 20000.0, 20000.0)
-    field_extent: tuple = (20000.0, 20000.0, 200.0)
-
-
-@dataclass
-class Point:
-    """A place and a direction that other objects can refer to."""
-    location: tuple
-    rotation: tuple
-
-
-@dataclass
-class Goal:
-    location: tuple                     # center of the box a ball has to be in to score
-    rotation: tuple
-    extent: tuple                       # half its size
-    orientation: Point                  # in the opening, looking onto the field. Has to be in Map.points
-    direction: Point                    # normally the same
-    team: int = 0
-    points: int = 1
-    enabled: bool = True
-    indicator: bool = True
-    only_from_direction: bool = False
-
-
-@dataclass
-class Volume:
-    """A box that does something to what's inside."""
-    kind: str                           # the class, such as "TriggerVolume"
-    location: tuple                     # its center
-    rotation: tuple
-    extent: tuple                       # half its size
-    settings: list = field(default_factory=list)        # as in KismetNode
-    channel: str = None                 # a value of ERBCollisionChannel, if it isn't the usual one
-
-
-# Every bOverride_ in PostProcessSettings that is on by default, and the others that Volume.settings may use
-POST_PROCESS_SWITCHES = (
-    "EnableBloom", "EnableDOF", "EnableMotionBlur", "EnableSceneEffect", "AllowAmbientOcclusion",
-    "OverrideRimShaderColor", "Bloom_Scale", "Bloom_Threshold", "Bloom_Tint", "Bloom_ScreenBlendThreshold",
-    "Bloom_InterpolationDuration", "DOF_FalloffExponent", "DOF_BlurKernelSize", "DOF_BlurBloomKernelSize",
-    "DOF_MaxNearBlurAmount", "DOF_MaxFarBlurAmount", "DOF_FocusType", "DOF_FocusInnerRadius",
-    "DOF_FocusDistance", "DOF_FocusPosition", "DOF_InterpolationDuration", "Scene_Desaturation",
-    "Scene_HighLights", "Scene_MidTones", "Scene_Shadows", "Scene_InterpolationDuration", "RimShader_Color",
-    "RimShader_InterpolationDuration", "Scene_Colorize", "Scene_ImageGrainScale")
-
-
-@dataclass
-class Boost:
-    """A boost pickup, its effects, and the game's own mesh underneath."""
-    kind: str                           # "Pad" or "Pill"
-    pickup: tuple                       # locations
-    effects: tuple
-    mesh: tuple
-    rotation: tuple
-    amount: float                       # 1 is a full tank
-    scale: tuple = (1.0, 1.0, 1.0)
-    material: object = None             # a (Game)Material for the mesh, or None for the mesh's own
-
-
-@dataclass
-class WorldSettings:
-    scene_shadows: tuple = (0.04, 0.04, 0.04)
-    mirror_type: str = "MFT_XY"         # a value of the game's EMirrorFieldType
-    mirror_rotation: int = 180
-    kill_z: float = -2500.0
-    soft_kill: float = -2000.0
-    can_mirror_training: bool = False
-
-
-@dataclass
-class StreamedLevel:
-    """Another level that the game loads together with this one."""
-    name: str                           # its file name without the extension
-    offset: tuple = (0.0, 0.0, 0.0)
-    axes: list = None                   # where its X, Y and Z axes point. None: not turned
-
-
-@dataclass
-class Reference:
-    """Something outside the map, such as SoundCue'Package.Group.Name'."""
-    package: str                        # of the class
-    kind: str                           # the class
-    path: str
-
-
-@dataclass
-class KismetImpulse:
-    """An input or output that sets off others."""
-    name: str
-    delay: float = 0.0
-    disabled: bool = False
-    hidden: bool = False
-    links: list = field(default_factory=list)           # for outputs: (KismetNode, which of its inputs)
-    inside: object = None               # for sequences: the KismetNode inside that this stands for
-
-
-@dataclass
-class KismetVariable:
-    """A connector for variables."""
-    name: str
-    kind: str                           # the class of variables that fit
-    kind_package: str = "Engine"
-    links: list = field(default_factory=list)           # KismetNodes
-    setting: str = ""                   # what the variables replace
-    writes: bool = False
-    never_read: bool = False
-    modifies: bool = False
-    any_kind: bool = False
-    hidden: bool = False
-    least: int = 1
-    most: int = 255
-    inside: object = None               # as above
-
-
-@dataclass
-class KismetNode:
-    """`settings`: (name, type, value) of those that aren't at their default, with types as in kismet_nodes.json."""
-    kind: str
-    package: str = "Engine"
-    version: int = 1
-    title: str = ""
-    location: tuple = (0, 0)
-    settings: list = field(default_factory=list)
-    inputs: list = field(default_factory=list)          # KismetImpulse
-    outputs: list = field(default_factory=list)         # KismetImpulse
-    variables: list = field(default_factory=list)       # KismetVariable
-    events: list = field(default_factory=list)          # (name, [KismetNode])
-    nodes: list = field(default_factory=list)           # of a sequence: what's in it
-    is_matinee: bool = False
-
-
-@dataclass
-class Map:
-    name: str
-    pylon: Pylon
-    spawns: list                        # at least one
-    actors: list = field(default_factory=list)
-    lights: list = field(default_factory=list)
-    points: list = field(default_factory=list)
-    goals: list = field(default_factory=list)
-    boosts: list = field(default_factory=list)
-    world: WorldSettings = field(default_factory=WorldSettings)
-    volumes: list = field(default_factory=list)
-    kismet: list = field(default_factory=list)          # KismetNodes, whose settings may refer to the objects above
-    levels: list = field(default_factory=list)          # StreamedLevels
 
 
 # ------------------------------------------------------------------ package
@@ -389,6 +74,10 @@ class _Package:
     def name_of(self, ref):
         """The name that an object was exported with."""
         return self._exports[ref - 1]["text"]
+
+    def assets(self):
+        """The names, in lower case, of what is outside the level so far."""
+        return {entry["text"].lower() for entry in self._exports if entry["outer"] == 0}
 
     def export(self, class_ref, outer, name, flags, archetype=0):
         """Reserve an object, so others can refer to it before its contents are known."""
@@ -618,14 +307,6 @@ def _streaming_factor(positions, uv, triangles):
     return float(ratios[int(len(ratios) * 0.75)])
 
 
-# FStaticMeshTriangle: the source geometry, which UDK rebuilds the mesh from
-_RAW_TRIANGLE = np.dtype([
-    ("positions", "<f4", (3, 3)), ("uvs", "<f4", (3, 8, 2)), ("colors", "u1", 12),
-    ("material", "<i4"), ("fragment", "<i4"), ("smoothing", "<u4"), ("num_uvs", "<i4"),
-    ("tangent_x", "<f4", (3, 3)), ("tangent_y", "<f4", (3, 3)), ("tangent_z", "<f4", (3, 3)),
-    ("override_basis", "<i4"), ("explicit_normals", "<i4")])
-
-
 def _static_mesh(mesh, guid, body=0):
     """Native data of a StaticMesh, and where in it the bulk data header is."""
     positions, triangles = mesh.positions.astype("<f4"), mesh.triangles
@@ -637,7 +318,7 @@ def _static_mesh(mesh, guid, body=0):
     nodes, order = _collision_tree(positions, triangles)
     tree = np.column_stack([triangles, materials])[order].astype("<u2")
 
-    raw = np.zeros(len(triangles), _RAW_TRIANGLE)
+    raw = np.zeros(len(triangles), RAW_TRIANGLE)
     raw["positions"] = positions[triangles]
     for channel, uv in enumerate(uvs):
         raw["uvs"][:, :, channel] = uv[triangles]
@@ -697,50 +378,40 @@ def _empty_model(ref, polys, linked, guid):
         guid, pack("<i", 0)])
 
 
-# A box brush the way UDK's cube builder makes it: corners by the sign of (x, y, z), sides by corner
-_CORNERS = np.array([(1, -1, -1), (1, -1, 1), (-1, -1, 1), (-1, -1, -1),
-                     (-1, 1, 1), (-1, 1, -1), (1, 1, 1), (1, 1, -1)])
-_SIDES = [(0, 1, 2, 3), (3, 2, 4, 5), (5, 4, 6, 7), (7, 6, 1, 0), (2, 1, 6, 4), (0, 3, 5, 7)]
-_DIRECTIONS = np.array([(0, -1, 0), (-1, 0, 0), (0, 0, -1), (0, 1, 0), (1, 0, 0), (0, 0, 1)])
-_SIDE_AXES = [(0, 1, 2), (1, 3, 2), (3, 4, 2), (4, 0, 2), (5, 3, 1), (2, 3, 4)]     # normal, texture U and V
-_VOLUME_FLAGS = 3584
-_LIGHTMASS = pack("<2if i 5f".replace(" ", ""), 0, 0, 1.0, 0, 2.0, 0.0, 1.0, 1.0, 1.0)
-
-
 def _box_model(ref, polys, extent, guid):
     """Native data of the Model of a box, and of its Polys. `extent` is half the box's size."""
-    corners = _CORNERS * np.array(extent, np.float64)
+    corners = BOX_CORNERS * np.array(extent, np.float64)
     vectors = lambda values: np.asarray(values, "<f4").tobytes()
-    normals = [_DIRECTIONS[axes[0]] for axes in _SIDE_AXES]
+    normals = [BOX_DIRECTIONS[axes[0]] for axes in BOX_SIDE_AXES]
     distances = [float(np.abs(normal) @ np.array(extent)) for normal in normals]
 
     nodes = b"".join(
         pack("<4f3i2Hi4i4B2i", *normal, distance, 4 * i, i, 0, 0, 0, 0, i + 1 if i < 5 else -1, -1, -1, -1,
              0, 0, 4, 0, -1, -1) for i, (normal, distance) in enumerate(zip(normals, distances)))
     surfaces = b"".join(
-        pack("<iI6i4ff2i", 0, _VOLUME_FLAGS, side[0], *axes, -1, 0, *normal, distance, 32.0, 3, 0)
-        for side, axes, normal, distance in zip(_SIDES, _SIDE_AXES, normals, distances))
-    vertices = b"".join(pack("<2i4f", corner, -1, 0, 0, 0, 0) for side in _SIDES for corner in side)
+        pack("<iI6i4ff2i", 0, VOLUME_FLAGS, side[0], *axes, -1, 0, *normal, distance, 32.0, 3, 0)
+        for side, axes, normal, distance in zip(BOX_SIDES, BOX_SIDE_AXES, normals, distances))
+    vertices = b"".join(pack("<2i4f", corner, -1, 0, 0, 0, 0) for side in BOX_SIDES for corner in side)
     hull = pack("<7i", 0, 1, 2, 3, 4, 5, -1) + vectors([-np.array(extent), extent])
     model = b"".join([
         pack("<7f", 0, 0, 0, *extent, float(np.linalg.norm(extent))),
-        _bulk_array(12, vectors(_DIRECTIONS)), _bulk_array(12, vectors(corners)), _bulk_array(64, nodes),
+        _bulk_array(12, vectors(BOX_DIRECTIONS)), _bulk_array(12, vectors(corners)), _bulk_array(64, nodes),
         pack("<2i", ref, 6), surfaces, _bulk_array(24, vertices), pack("<3i", 4, 0, polys),
         _bulk_array(4, hull), pack("<2i", 4, 0), pack("<2i", 1, 0), pack("<2i", 4, 0), pack("<3i", 8, 36, 0),
-        guid, pack("<i", 1), _LIGHTMASS])
+        guid, pack("<i", 1), BOX_LIGHTMASS])
 
     def polygons(none):
         """`none`: the name None, which only the package can encode."""
         return pack("<3i", 6, 6, polys) + b"".join(b"".join([
-            vectors(corners[side[0]]), vectors(_DIRECTIONS[list(axes)]), pack("<i", 4), vectors(corners[list(side)]),
-            pack("<Ii", _VOLUME_FLAGS, 0), none, pack("<3i", 0, i, -1), pack("<fi", 32.0, 3), _LIGHTMASS, none])
-            for i, (side, axes) in enumerate(zip(_SIDES, _SIDE_AXES)))
+            vectors(corners[side[0]]), vectors(BOX_DIRECTIONS[list(axes)]), pack("<i", 4), vectors(corners[list(side)]),
+            pack("<Ii", VOLUME_FLAGS, 0), none, pack("<3i", 0, i, -1), pack("<fi", 32.0, 3), BOX_LIGHTMASS, none])
+            for i, (side, axes) in enumerate(zip(BOX_SIDES, BOX_SIDE_AXES)))
     return model, polygons
 
 
 def _box_collision(p, extent):
     """The BrushAggGeom property for the same box: one convex shape, with what PhysX and Unreal look up in it."""
-    corners = _CORNERS[[1, 7, 6, 2, 3, 5, 4, 0]] * np.array(extent, np.float64)
+    corners = BOX_CORNERS[[1, 7, 6, 2, 3, 5, 4, 0]] * np.array(extent, np.float64)
     triangles = [7, 2, 1, 7, 0, 2, 3, 7, 4, 3, 0, 7, 3, 2, 0, 3, 6, 2,
                  5, 3, 4, 5, 6, 3, 6, 1, 2, 6, 5, 1, 5, 7, 1, 5, 4, 7]
     # Planes are stored W first. Here they hold the corners' coordinates, 4 corners at a time.
@@ -811,12 +482,69 @@ def _body_setup(p, mesh, mesh_ref):
     return ref
 
 
-def _points(p, level, points):
+def _points(p, level, points, after):
+    """Points in space, and those that can move, which are path nodes. Returns their references, and only those of
+    path nodes. Like player spawns, these are links in a chain. `after`: what follows them there"""
+    kinds = [("Engine", "PathNode_Dynamic") if point.moves else ("tagame", "PointInSpace_TA") for point in points]
+    actors = [p.export(p.class_(*kind), level, f"{kind[1]}_{i}", ACTOR) for i, kind in enumerate(kinds)]
+    chain = [ref for ref, point in zip(actors, points) if point.moves] + [after]
+    for i, (point, ref, kind) in enumerate(zip(points, actors, kinds)):
+        node, collision = [], []
+        if point.moves:
+            cylinder = p.export(p.class_("Engine", "CylinderComponent"), ref, f"CylinderComponent_{i}", INNER,
+                                p.default(*kind, "CylinderComponent", "CollisionCylinder"))
+            p.fill_component(cylinder, [p.object("ReplacementPrimitive", 0), p.lighting_channels("Dynamic")])
+            node = [p.bool("bPathsChanged", True), p.object("nextNavigationPoint", chain[chain.index(ref) + 1]),
+                    p.object("CylinderComponent", cylinder), p.guid("NavGuid")]
+            collision = [p.object("CollisionComponent", cylinder)]
+        p.fill_actor(ref, [*node, p.vector("Location", point.location), p.rotator("Rotation", point.rotation),
+                           p.name_("Tag", kind[1]), *collision])
+    return actors, chain[:-1]
+
+
+def _cameras(p, level, cameras):
+    """Each has a model and lines that show what it sees, both only in UDK."""
     actors = []
-    for i, point in enumerate(points):
-        actors.append(p.export(p.class_("tagame", "PointInSpace_TA"), level, f"PointInSpace_TA_{i}", ACTOR))
-        p.fill_actor(actors[-1], [p.vector("Location", point.location), p.rotator("Rotation", point.rotation),
-                                  p.name_("Tag", "PointInSpace_TA")])
+    for i, camera in enumerate(cameras):
+        actors.append(p.export(p.class_("Engine", "CameraActor"), level, f"CameraActor_{i}", ACTOR))
+        lines, model = (p.export(p.class_("Engine", cls), actors[-1], f"{cls}_{i}", EDITOR_INNER,
+                                 p.default("Engine", "CameraActor", cls, name))
+                        for cls, name in (("DrawFrustumComponent", "DrawFrust0"), ("StaticMeshComponent", "CamMesh0")))
+        shared = [p.object("ReplacementPrimitive", 0), p.lighting_channels("Dynamic")]
+        p.fill_component(lines, [p.float("FrustumAngle", camera.angle), p.float("FrustumAspectRatio", 16 / 9),
+                                 p.float("FrustumStartDist", 10.0), *shared])
+        p.fill_component(model, [
+            p.object("StaticMesh", p.asset("EditorMeshes", ("Engine", "StaticMesh", "MatineeCam_SM"))), *shared],
+            pack("<i", 0))
+        p.fill_actor(actors[-1], [
+            p.float("FOVAngle", camera.angle), p.object("DrawFrustum", lines), p.object("MeshComp", model),
+            p.vector("Location", camera.location), p.rotator("Rotation", camera.rotation),
+            p.name_("Tag", "CameraActor")])
+    return actors
+
+
+def _cube_captures(p, level, captures):
+    """Each has a ball that shows the picture, only in UDK."""
+    def asset(kind, path):
+        package, _, name = path.rpartition(".")
+        return p.asset(package, ("Engine", kind, name))
+
+    kind, actors = "SceneCaptureCubeMapActor", []
+    for i, capture in enumerate(captures):
+        actors.append(p.export(p.class_("Engine", kind), level, f"{kind}_{i}", ACTOR))
+        ball, picture = (p.export(p.class_("Engine", cls), actors[-1], f"{cls}_{i}", INNER,
+                                  p.default("Engine", kind, cls, cls + "0"))
+                         for cls in ("StaticMeshComponent", "SceneCaptureCubeMapComponent"))
+        p.fill_component(ball, [p.objects("Materials", [0]), p.object("ReplacementPrimitive", 0),
+                                p.lighting_channels("Dynamic")], pack("<i", 0))
+        chain = asset("PostProcessChain", capture.post_process) if capture.post_process else 0
+        p.fill_component(picture, [
+            p.object("TextureTarget", asset("TextureRenderTargetCube", capture.target)),
+            p.float("NearPlane", capture.near_plane), p.float("FarPlane", capture.far_plane),
+            p.bool("bEnablePostProcess", True), p.bool("bEnableFog", True), p.float("FrameRate", capture.frame_rate),
+            *([p.object("PostProcess", chain)] if chain else [])])
+        p.fill_actor(actors[-1], [p.object("StaticMesh", ball), p.object("SceneCapture", picture),
+                                  p.vector("Location", capture.location), p.name_("Tag", kind)])
     return actors
 
 
@@ -879,15 +607,11 @@ def _goals(p, level, goals, points):
     return actors
 
 
-# What the game calls things, and how long a boost takes to come back
-_BOOSTS = {"Pad": ("BoostType_Pad", 4.0, "BoostPad_Small"), "Pill": ("BoostType_Pill", 10.0, "BoostPad_Large")}
-
-
 def _boosts(p, level, boosts, materials):
     """A pickup, which refers to the actor with its effects, and a mesh that is only there for show."""
     actors = []
     for i, boost in enumerate(boosts):
-        boost_type, delay, mesh = _BOOSTS[boost.kind]
+        boost_type, delay, mesh = BOOSTS[boost.kind]
         archetypes, archetype = "HoopsStadium_P.archetypes.vehiclepickup", f"VehiclePickup_Boost{boost.kind}"
         pickup_archetype = ("tagame", "VehiclePickup_Boost_TA", archetype)
         placed = [p.rotator("Rotation", boost.rotation)]
@@ -928,15 +652,11 @@ def _boosts(p, level, boosts, materials):
     return actors
 
 
-# The package of each kind of MeshActor
-_MESH_ACTORS = {"StaticMeshActor": "Engine", "InterpActor": "Engine", "KActor": "Engine", "CarDemoActor_TA": "tagame",
-                "DynamicMeshActor_TA": "tagame", "BreakOutActor_Platform_TA": "tagame"}
-STICKY, HEAVY = "Sticky", "Heavy"       # what a physical material can be
-
-
 def _mesh_actors(p, level, actors, materials):
     """Meshes and what's placed with them. Returns the actors' references."""
     stored, surfaces = {}, {}
+    taken = {placed.mesh.name.lower() for placed in actors} | {
+        piece.name.lower() for placed in actors for piece in placed.pieces} | p.assets()
 
     def store(mesh):
         """Each mesh once, however often it's placed."""
@@ -950,20 +670,28 @@ def _mesh_actors(p, level, actors, materials):
                 native, [bulk_at])
         return stored[id(mesh)]
 
-    def surface(*traits):
-        """A physical material. What makes walls drivable is a second object inside it."""
-        if traits not in surfaces:
-            name = STICKY_WALLS if traits == (STICKY,) else "KActor_" + "_".join(traits)
-            ref = surfaces[traits] = p.export(p.class_("Engine", "PhysicalMaterial"), 0, name, ASSET)
-            wheels = p.export(p.class_("tagame", "PhysicalMaterialProperty_TA"), ref,
-                              "PhysicalMaterialProperty_TA_0", ASSET)
+    def physical_material(surface, heavy):
+        """`surface` can be None for something heavy. What the game itself added to these is a second object inside."""
+        if (id(surface), heavy) not in surfaces:
+            base = "KActor" if not surface else f"{surface.name}_KActor" if heavy else surface.name
+            name, number = base, 1
+            while name.lower() in taken:
+                name, number = f"{base}_{number}", number + 1
+            taken.add(name.lower())
+            ref = surfaces[id(surface), heavy] = p.export(p.class_("Engine", "PhysicalMaterial"), 0, name, ASSET)
+            own = p.export(p.class_("tagame", "PhysicalMaterialProperty_TA"), ref,
+                           "PhysicalMaterialProperty_TA_0", ASSET)
             weight = [p.float("Friction", 0.1), *(p.float(n, 1e11) for n in (
-                "Density", "AngularDamping", "LinearDamping"))] if HEAVY in traits else []
-            p.fill_object(ref, [*weight, p.object("PhysicalMaterialProperty", wheels)])
-            p.fill_object(wheels, [p.bool("bStickyWheels", STICKY in traits)])
-        return surfaces[traits]
+                "Density", "AngularDamping", "LinearDamping"))] if heavy else []
+            p.fill_object(ref, [*weight, p.object("PhysicalMaterialProperty", own)])
+            made, usual = surface or Surface(""), Surface("")
+            p.fill_object(own, [write(name, getattr(made, field)) for write, name, field in (
+                (p.float, "TireFrictionScale", "tire_friction"), (p.name_, "AkSwitchValue", "sound"),
+                (p.bool, "bStickyWheels", "sticky"), (p.bool, "bConsiderForGround", "ground"),
+                (p.float, "GroundToleranceZ", "ground_tolerance")) if getattr(made, field) != getattr(usual, field)])
+        return surfaces[id(surface), heavy]
 
-    refs = [p.export(p.class_(_MESH_ACTORS[placed.kind], placed.kind), level, f"{placed.kind}_{i}", ACTOR)
+    refs = [p.export(p.class_(MESH_ACTORS[placed.kind], placed.kind), level, f"{placed.kind}_{i}", ACTOR)
             for i, placed in enumerate(actors)]
     by_id = {id(placed): ref for placed, ref in zip(actors, refs)}
 
@@ -972,7 +700,7 @@ def _mesh_actors(p, level, actors, materials):
         is_static, is_kactor, is_tile = (kind == name for name in (
             "StaticMeshActor", "KActor", "BreakOutActor_Platform_TA"))
         component = p.export(p.class_("Engine", "StaticMeshComponent"), ref, f"StaticMeshComponent_{i}", INNER,
-                             p.default(_MESH_ACTORS[kind], kind, "StaticMeshComponent", "StaticMeshComponent0"))
+                             p.default(MESH_ACTORS[kind], kind, "StaticMeshComponent", "StaticMeshComponent0"))
         light = []
         if is_kactor or is_tile:
             environment = p.export(
@@ -1034,10 +762,12 @@ def _mesh_actors(p, level, actors, materials):
             props.append(p.enum("RBChannel", "ERBCollisionChannel", channel))
         if placed.hidden:
             props.append(p.bool("HiddenGame", True))
-        if traits := [STICKY] * placed.sticky + [HEAVY] * is_kactor:
-            props.append(p.object("PhysMaterialOverride", surface(*traits)))
-        channels = ["Static"] if is_static else ["Static", "Dynamic"] if kind == "CarDemoActor_TA" else ["Dynamic"]
-        p.fill_component(component, [*props, p.lighting_channels(*channels)], pack("<i", 0))
+        if is_kactor or placed.surface:
+            props.append(p.object("PhysMaterialOverride", physical_material(placed.surface, is_kactor)))
+        props.append(p.lighting_channels("Static" if is_static else "Dynamic"))
+        if is_kactor or kind == "CarDemoActor_TA":                      # as UDK saves them
+            props.append(p.enum("TickGroup", "ETickingGroup", "TG_DuringAsyncWork"))
+        p.fill_component(component, props, pack("<i", 0))
     return refs
 
 
@@ -1250,12 +980,14 @@ def write_map(m):
 
     spawns = [p.export(game("PlayerStart_TA"), level, f"PlayerStart_TA_{i}", ACTOR) for i in range(len(m.spawns))]
     pylon = p.export(game("Pylon_Soccar_TA"), level, "Pylon_Soccar_TA_0", ACTOR)
+    points, path_nodes = _points(p, level, m.points, pylon)
+    chain = [*spawns, *path_nodes, pylon]
     for i, (spawn, placed) in enumerate(zip(spawns, m.spawns)):
         cylinder = helper(spawn, "PlayerStart_TA", "CylinderComponent", f"CylinderComponent_{i}",
                           "CollisionCylinder", INNER)
         p.fill_actor(spawn, [
             p.bool("bPrimaryStart", placed.primary), p.int("TeamIndex", placed.team),
-            p.bool("bPathsChanged", True), p.object("nextNavigationPoint", [*spawns, pylon][i + 1]),
+            p.bool("bPathsChanged", True), p.object("nextNavigationPoint", chain[i + 1]),
             p.object("CylinderComponent", cylinder), p.guid("NavGuid"),
             p.vector("Location", placed.location), p.rotator("Rotation", placed.rotation),
             p.name_("Tag", "PlayerStart_TA"), p.object("CollisionComponent", cylinder)])
@@ -1316,11 +1048,11 @@ def write_map(m):
                            + [boost.material for boost in m.boosts])
 
     mesh_actors = _mesh_actors(p, level, m.actors, materials)
-    points = _points(p, level, m.points)
     goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
     boosts = _boosts(p, level, m.boosts, materials)
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals))
 
+    cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
     levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
     map_info = p.export(game("MapInfo_TA"), info, "MapInfo_TA_0", INNER)
@@ -1337,7 +1069,8 @@ def write_map(m):
     # Kismet comes last, because it refers to all of the above
     placed = {id(item): ref for items, refs in (
         (m.spawns, spawns), ([m.pylon], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
-        (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes))
+        (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
+        (m.cameras, cameras), (m.captures, captures))
         for item, ref in zip(items, refs)}
 
     def refer(value):
@@ -1348,7 +1081,7 @@ def write_map(m):
     fill_volumes(refer)
     nodes = _kismet(p, sequence, m.kismet, {}, refer, {})
     p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
-    actors = [info, brush, *spawns, pylon, *points, *goals, *volumes, *boosts, *lights,
+    actors = [info, brush, *spawns, pylon, *points, *goals, *volumes, *boosts, *lights, *cameras, *captures,
               *mesh_actors]                                             # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),

@@ -2,12 +2,13 @@
 """The "RLMM Toolkit" panel in the Properties editor's Object tab. What it shows depends on the object."""
 import bpy
 
-from . import icons
-from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME,
-                          GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TYPE_KEY)
+from . import icons, physical_materials
+from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
+                          FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
+                          TYPE_KEY)
 from .export_udk import LIGHT_KINDS
 from .settings import LOOKS
-from .udk_writer import LIGHTING_CHANNELS
+from .udk_definitions import LIGHTING_CHANNELS
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
@@ -49,6 +50,18 @@ def _draw_swag_light(layout, settings):
         row = layout.row(heading=title)
         row.prop(settings, name + "_intensity", text="")
         row.prop(settings, name + "_color", text="")
+
+
+def _draw_cube_capture(layout, settings):
+    layout.prop(settings, "capture_target")
+    layout.prop(settings, "capture_post_process")
+    layout.prop(settings, "capture_frame_rate")
+    layout.prop(settings, "capture_near_plane")
+    layout.prop(settings, "capture_far_plane")
+
+
+def _draw_camera(layout, settings):
+    layout.prop(settings, "camera_actor")
 
 
 def _draw_blocking_volume(layout, settings):
@@ -120,7 +133,7 @@ def _draw_lighting_channels(layout, settings):
 
 
 def _draw_physical_material(layout, settings):
-    layout.prop(settings, "sticky_wheels")
+    physical_materials.draw(layout, settings)
 
 
 def _draw_collisions(layout, settings):
@@ -157,6 +170,7 @@ _MARKER_SECTIONS = {
     BOOST_PAD: [("Boost Pad", _draw_boost_pad)],
     BOOST_PILL: [("Boost Pill", _draw_boost_pill)],
     SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS],
+    CUBE_CAPTURE: [("SceneCaptureCubeMapActor", _draw_cube_capture)],
     BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume)],
     DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
@@ -171,6 +185,8 @@ def _sections(obj):
         return _MARKER_SECTIONS.get(marker, [])
     if obj.type == 'LIGHT':
         return _LIGHT_SECTIONS if obj.data.type in LIGHT_KINDS else []
+    if obj.type == 'CAMERA':
+        return [("Camera", _draw_camera)]
     return [("Actor", _draw_actor), *_MESH_SECTIONS.get(obj.rlmm.actor_type, [])] if obj.type in MESH_TYPES else []
 
 

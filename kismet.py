@@ -17,7 +17,7 @@ import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty, StringProperty)
 
-from . import udk_writer as udk
+from . import udk_classes as udk
 
 _DATA = json.loads((Path(__file__).parent / "assets" / "kismet_nodes.json").read_text("utf-8"))
 NODES = {node["class"]: node for node in _DATA["nodes"]}
@@ -736,7 +736,7 @@ def _package(cls):
 
 
 class _Export:
-    """Turns the nodes of trees into udk_writer.KismetNodes."""
+    """Turns the nodes of trees into udk_classes.KismetNodes."""
 
     def __init__(self, placed):
         self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
@@ -761,7 +761,7 @@ class _Export:
                 for field in _DATA["structs"][struct]}
 
     def resolve(self, kind, value, path):
-        """The same value as udk_writer takes it, with what objects and references stand for."""
+        """The same value as udk_package takes it, with what objects and references stand for."""
         if not isinstance(kind, dict) or "enum" in kind:
             return value
         if "array" in kind:
@@ -893,7 +893,7 @@ def _rounded(value):
 
 
 def _new_node(cls, location, *settings):
-    """A udk_writer.KismetNode that isn't from a tree."""
+    """A udk_classes.KismetNode that isn't from a tree."""
     data = NODES[cls]
     return udk.KismetNode(
         cls, _package(cls), data["version"], location=location, settings=list(settings),
@@ -906,7 +906,7 @@ def _new_node(cls, location, *settings):
 
 def _follow(pairs, y):
     """Nodes, from `y` down, that keep teleporting actors to others for as long as the map runs.
-    pairs: (what moves, where to), as udk_writer has them"""
+    pairs: (what moves, where to), as udk_classes has them"""
     start = _new_node("SeqEvent_LevelLoaded", (0, y))
     nodes = [start]
     for i, pair in enumerate(pairs):
@@ -924,7 +924,7 @@ def _follow(pairs, y):
 
 
 def to_udk(placed, followers=()):
-    """All of the file's Kismet as (udk_writer.KismetNodes, warnings). `placed`: {object: what it is in the map}.
+    """All of the file's Kismet as (udk_classes.KismetNodes, warnings). `placed`: {object: what it is in the map}.
     followers: (what moves, where to) of things that should keep up with others.
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
@@ -1073,15 +1073,6 @@ def _make_menus():
     return menus
 
 
-class RLMM_MT_kismet_event_for_object(bpy.types.Menu):
-    bl_label = "New Event Using Object"
-
-    def draw(self, context):
-        self.layout.operator_context = 'INVOKE_REGION_WIN'
-        for name in sorted(set(_DATA["object_events"]) - DISABLED, key=lambda name: NODES[name]["title"].lower()):
-            _add_button(self.layout, name, Originator=repr(context.object))
-
-
 def _draw_add_menu(self, context):
     if not _shows_kismet(context):
         return
@@ -1090,7 +1081,7 @@ def _draw_add_menu(self, context):
         name = context.object.name
         _add_button(layout, "SeqVar_Object", f'New Object Var Using "{name}"',
                     **{"ObjValue" + OBJECT: repr(context.object)})
-        layout.menu(RLMM_MT_kismet_event_for_object.__name__, text=f'New Event Using "{name}"')
+        _add_button(layout, "SeqEvent_Touch", f'New Touch Event Using "{name}"', Originator=repr(context.object))
         layout.separator()
     for kind in KINDS:
         layout.menu(f"RLMM_MT_kismet_{kind}")
@@ -1112,7 +1103,7 @@ _node_classes = _make_nodes()
 _menus = _make_menus()
 _classes = (*_groups, RLMM_KismetImpulse, RLMM_KismetVariable, RLMM_KismetEvent, RLMM_KismetTree, *_node_classes,
             RLMM_OT_kismet_list, RLMM_OT_kismet_open, RLMM_OT_kismet_expose, RLMM_OT_kismet_unexpose,
-            RLMM_MT_kismet_expose, RLMM_MT_kismet_event_for_object, *_menus)
+            RLMM_MT_kismet_expose, *_menus)
 
 
 def register():

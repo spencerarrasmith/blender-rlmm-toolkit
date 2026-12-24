@@ -4,7 +4,8 @@ Blender. Pictures are (height, width, 3) arrays of uint8 with the top row first.
 """
 import numpy as np
 
-from .udk_writer import MAX_TEXTURE_SIZE, Texture
+from .udk_classes import Texture
+from .udk_definitions import MAX_TEXTURE_SIZE
 
 _BLOCKS_AT_ONCE = 1 << 15               # keeps the memory it takes in check
 
@@ -152,7 +153,7 @@ def dxt1(picture):
 # ------------------------------------------------------------------ textures
 
 def texture(name, picture, srgb=True, normal=False, mipmaps=True):
-    """A picture as a udk_writer.Texture. Its size becomes a power of two."""
+    """A picture as a udk_classes.Texture. Its size becomes a power of two."""
     width, height = texture_size(picture.shape[1], picture.shape[0])
     resize = (height, width) != picture.shape[:2]
     # Averages only look right in linear light

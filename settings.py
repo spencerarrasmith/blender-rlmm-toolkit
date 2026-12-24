@@ -10,12 +10,13 @@ import bpy
 from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, EnumProperty, FloatProperty,
                        FloatVectorProperty, IntProperty, PointerProperty, StringProperty)
 
-from .add_objects import POINT_IN_SPACE, TYPE_KEY
-from .udk_writer import LIGHT_CHANNELS, LIGHTING_CHANNELS
+from .add_objects import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
+from .physical_materials import is_physical_material
+from .udk_definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
 
 
 def _is_point(self, obj):
-    return obj.get(TYPE_KEY) == POINT_IN_SPACE
+    return obj.get(TYPE_KEY) in {POINT_IN_SPACE, PATH_NODE}
 
 
 def _intensity(direction, default):
@@ -47,6 +48,22 @@ LOOKS = [
     ("look_mid_tones", "Scene_MidTones", "Mid Tones", "the level of the colors in between", (1.0, 1.0, 1.0)),
     ("look_shadows", "Scene_Shadows", "Shadows", "the level of the darkest colors", (0.0, 0.0, 0.0)),
     ("look_grain", "Scene_ImageGrainScale", "Image Grain Scale", "how much noise there is", 0.0)]
+
+
+# What a SceneCaptureCubeMapActor can draw to, and the filters it can use: those of the sample maps
+CUBE_TARGETS = ["grass_textures.GrassCube", "Park_P.cubemap_save.CubeMap",
+                "ShatterShot_VFX.breakout_fx.tile.Textures.BreakOut_CubeCapture"]
+POST_PROCESS_CHAINS = [
+    "PostProcess.Cubemap_Blur32_PP", "PostProcess.Cubemap_Blur64_PP", "PostProcess.Cubemap_Blur128_PP",
+    "PostProcess.Standard_PP", "ShatterShot_P.breakout_fx.PP.BreakOut_PP",
+    "ShatterShot_P.breakout_fx.PP.BreakOut_Reflection_PP", "ShatterShot_VFX.breakout_fx.PP.BreakOut_Reflection_PP"]
+
+
+def _assets(paths):
+    """Dropdown items for things from the game's packages. Those called the same also say which package."""
+    names = [path.rpartition(".")[2] for path in paths]
+    return [(path, f"{name} ({path.partition('.')[0]})" if names.count(name) > 1 else name, path)
+            for path, name in zip(paths, names)]
 
 
 def _look(label, description, default):
@@ -188,10 +205,29 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Lighting Channels", description="The light only reaches objects that share a channel with it. "
                                               "Exported meshes are in Static",
         size=len(LIGHTING_CHANNELS), default=[name in LIGHT_CHANNELS for name in LIGHTING_CHANNELS])
+    # SceneCaptureCubeMapActors. Distances are as UDK shows them
+    capture_target: EnumProperty(
+        name="Texture Target", description="The game's texture that this draws to. With GrassCube, reflections show "
+                                           "this map", items=_assets(CUBE_TARGETS))
+    capture_post_process: EnumProperty(
+        name="Post Process", description="The filter for the picture. More blur makes reflections look less sharp",
+        items=[('NONE', "None", "No filter"), *_assets(POST_PROCESS_CHAINS)], default="PostProcess.Cubemap_Blur64_PP")
+    capture_frame_rate: FloatProperty(
+        name="Frame Rate", description="How often to take the picture, in times a second. 0 takes it once, when the "
+                                       "map loads. High values slow the game down", min=0.0, default=0.0)
+    capture_near_plane: FloatProperty(
+        name="Near Plane", description="Leave out what's closer than this, in Unreal units", min=0.0, default=10.0)
+    capture_far_plane: FloatProperty(
+        name="Far Plane", description="Leave out what's further away than this, in Unreal units", min=0.0,
+        default=1000000.0)
+    # Cameras
+    camera_actor: BoolProperty(
+        name="CameraActor", description="Put this camera in the map, for Kismet to refer to", default=False)
     # Meshes
-    sticky_wheels: BoolProperty(
-        name="Sticky Wheels", description="Wheels hold on to this surface, so cars can drive up walls and ceilings",
-        default=False)
+    physical_material: PointerProperty(
+        name="Physical Material", description="What this surface does to cars and the ball",
+        type=bpy.types.NodeTree, poll=is_physical_material)
+    sticky_wheels: BoolProperty(default=False)      # from before there were physical materials, which upgrades this
     rb_channel: EnumProperty(
         name="RBChannel", description="What this collides with",
         items=(('RBCC_Default', "RBCC_Default", "Collides with cars and the ball"),
