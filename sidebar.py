@@ -3,6 +3,7 @@
 import bpy
 
 from .archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
+from .collision import PREFIX, is_collision, partner
 from .export_udk import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
 from .udk_definitions import BALL_FOLDER
 
@@ -109,6 +110,10 @@ class RLMM_PT_archetypes(_SidebarPanel, bpy.types.Panel):
             layout.prop(archetype, "name")
             layout.prop(archetype, "object")
             layout.prop(archetype, "base_ball")
+            layout.prop(archetype, "collision")
+            if archetype.collision == 'UCX' and archetype.object and not any(
+                    is_collision(obj) and partner(obj) == archetype.object for obj in bpy.data.objects):
+                layout.label(text=f"No {PREFIX}{archetype.object.name}", icon='ERROR')
             layout.label(text=f"{BALL_FOLDER}.{archetype.name}", icon='PACKAGE')       # for Kismet
 
 

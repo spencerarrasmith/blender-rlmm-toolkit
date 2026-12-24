@@ -6,11 +6,10 @@ from . import icons, physical_materials
 from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
                           FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
+from .collision import MESH_TYPES
 from .export_udk import LIGHT_KINDS
 from .settings import LOOKS
 from .udk_definitions import LIGHTING_CHANNELS
-
-MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}      # everything that's exported as a mesh
 
 
 def _draw_player_spawn(layout, settings):

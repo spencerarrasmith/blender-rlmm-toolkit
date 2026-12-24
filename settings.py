@@ -106,14 +106,19 @@ class RLMM_Archetype(bpy.types.PropertyGroup):
     name: StringProperty(
         name="Name", description="What the archetype is called in the package", default="MyBall")
     object: PointerProperty(
-        name="Object", description="What it looks like. It collides as the convex shape around that. Its origin is the "
-                                   "ball's center. The object is moved to the collection Archetypes, and won't be in "
-                                   "the level",
+        name="Object", description="What it looks like. Its origin is the ball's center. The object "
+                                   "is moved to the collection Archetypes, and won't be in the level",
         type=bpy.types.Object, poll=lambda self, obj: obj.type == 'MESH' and TYPE_KEY not in obj,
         update=_archetype_object_changed)
     base_ball: EnumProperty(
         name="Based On", description="The ball of the game that everything else comes from, such as how it bounces",
         items=archetypes.BASE_BALLS)
+    collision: EnumProperty(
+        name="Collision", description="The shape that the ball collides with",
+        items=(('SPHERE', "Sphere", "A sphere as wide as the mesh, like the game's own ball"),
+               ('UCX', "UCX", "The object with the same name and UCX_ in front, such as UCX_MyBall. Each of its pieces "
+                              "should be convex"),
+               ('AUTO', "Auto", "The convex shape around the mesh, simplified if the mesh has more than 256 faces")))
 
 
 def _changed(self, context):

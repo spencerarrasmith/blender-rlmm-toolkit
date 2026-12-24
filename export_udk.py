@@ -11,14 +11,13 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-import bmesh
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import archetypes, kismet, materials, physical_materials, textures, udk_classes as udk, udk_package
+from . import archetypes, collision, kismet, materials, physical_materials, textures, udk_classes as udk, udk_package
 from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
                           POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
@@ -40,8 +39,6 @@ SWAG_LIGHT_ICON = 0.5           # DrawScale of those without shadows, also only 
 VOLUMES = {BLOCKING_VOLUME: "BlockingVolume", DYNAMIC_TRIGGER_VOLUME: "DynamicTriggerVolume",
            FORCE_VOLUME: "ForceVolume_TA", GRAVITY_VOLUME: "GravityVolume",
            POST_PROCESS_VOLUME: "PostProcessVolume", TRIGGER_VOLUME: "TriggerVolume"}
-FLAT_DEPTH = 64.0               # how thick the convex collision of something flat gets, away from its top
-HULL_DIRECTIONS = 128           # PhysX allows no more than 256 corners and sides
 CAR_FLOOR_SCALE = 1.0625        # the floor for cars is a bit larger than the tile, to leave no gaps
 LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
 # What can be left out of an export: its name in code, label, icon, and what's in it
@@ -191,7 +188,8 @@ def _part(mesh, chosen, name):
     return replace(
         mesh, name=name, positions=mesh.positions[used], normals=mesh.normals[used], tangents=mesh.tangents[used],
         binormal_signs=mesh.binormal_signs[used], uvs=[uv[used] for uv in mesh.uvs], triangles=triangles.reshape(-1, 3),
-        sections=[mesh.sections[i] for i in chosen], colors=None if mesh.colors is None else mesh.colors[used])
+        hulls=[], sections=[mesh.sections[i] for i in chosen],
+        colors=None if mesh.colors is None else mesh.colors[used])
 
 
 def _tangents(positions, normals, uv, triangles):
@@ -217,31 +215,6 @@ def _tangents(positions, normals, uv, triangles):
     tangents /= length[:, None]
     signs = np.where(np.sum(np.cross(normals, tangents) * sums[1], axis=1) < 0, -1.0, 1.0)
     return tangents, signs
-
-
-def _hull(positions):
-    """The convex shape around `positions`: (vertices, triangles). Something flat gets some depth."""
-    points = np.unique(np.round(positions.astype(np.float64), 3), axis=0)
-    if len(points) > HULL_DIRECTIONS:                           # keep those that are furthest out in some direction
-        turns = np.arange(HULL_DIRECTIONS) + 0.5
-        height, around = 1 - 2 * turns / HULL_DIRECTIONS, turns * math.pi * (1 + math.sqrt(5))
-        flat = np.sqrt(1 - height ** 2)
-        points = points[np.unique(np.argmax(
-            points @ np.array([flat * np.cos(around), flat * np.sin(around), height]), axis=0))]
-    _, sizes, axes = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)
-    if len(points) < 4 or sizes[2] / math.sqrt(len(points)) < 0.5:
-        down = -axes[2] if axes[2][2] > 0 else axes[2]
-        points = np.concatenate([points, points + down * FLAT_DEPTH])
-    shape = bmesh.new()
-    try:
-        bmesh.ops.convex_hull(shape, input=[shape.verts.new(point) for point in points])
-        used = [vert for vert in shape.verts if vert.link_faces]
-        shape.verts.index_update()
-        index = {vert: i for i, vert in enumerate(used)}
-        triangles = [[index[loop.vert] for loop in corners] for corners in shape.calc_loop_triangles()]
-        return np.array([vert.co for vert in used], np.float64), np.array(triangles, np.int32)
-    finally:
-        shape.free()
 
 
 def _plain_mesh(name, corners, faces):
@@ -520,27 +493,14 @@ def _is_box(obj):
                for polygon in obj.data.polygons for i in polygon.vertices)
 
 
-def _is_convex(obj):
-    """Whether all of the object is on one side of each of its faces."""
-    mesh = obj.data
-    points = np.array([mesh.vertices[i].co for i in {i for polygon in mesh.polygons for i in polygon.vertices}])
-    margin = 1e-3 * max(np.ptp(points, axis=0).max(), 1e-6)
-    for polygon in mesh.polygons:
-        beyond = (points - np.array(polygon.center)) @ np.array(polygon.normal)
-        if beyond.max() > margin and beyond.min() < -margin:
-            return False
-    return True
-
-
 def _volume_shape(obj, matrix, scale, location, rotation):
     """The convex shape around the object's faces: (vertices, triangles), for an actor that's placed like this."""
-    mesh = obj.data
-    used = sorted({i for polygon in mesh.polygons for i in polygon.vertices})
-    points = np.array([_mirror(matrix @ mesh.vertices[i].co) * scale for i in used]) - np.array(location)
+    points, _ = collision.geometry(obj.data)
+    points = np.array([_mirror(matrix @ Vector(point)) * scale for point in points]) - np.array(location)
     (sp, cp), (sy, cy), (sr, cr) = ((math.sin(a), math.cos(a)) for a in (v * math.tau / 65536 for v in rotation))
     axes = np.array([(cp * cy, cp * sy, sp), (sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp),
                      (-cr * sp * cy - sr * sy, sr * cy - cr * sp * sy, cr * cp)])
-    return _hull(points @ axes.T)
+    return collision.hull(points @ axes.T)
 
 
 def _volume(obj, marker, matrix, scale, surface):
@@ -678,7 +638,22 @@ def _streamed_levels(levels, scale):
 
 # ------------------------------------------------------------------ scene
 
-def _archetypes(context, scale, looks, taken):
+def _collide(ball, obj, matrix, mesh, pairs):
+    """Give the mesh of a ball the collision that its settings ask for. Returns a warning, or None."""
+    if ball.collision == 'SPHERE':
+        low, high = mesh.positions.min(axis=0), mesh.positions.max(axis=0)
+        mesh.sphere = tuple(map(float, (low + high) / 2)), float((high - low).max() / 2)
+        return None
+    if ball.collision == 'UCX' and obj in pairs.found:
+        mesh.hulls = pairs.shapes(obj, matrix)
+    if mesh.hulls:
+        return None
+    mesh.hulls = [collision.automatic(mesh.positions, len(mesh.triangles))]
+    return f"{ball.name}: no usable {collision.PREFIX}{obj.name}, so its collision is Auto" \
+        if ball.collision == 'UCX' else None
+
+
+def _archetypes(context, scale, looks, taken, pairs):
     """({object: udk.Ball or udk.MeshAsset}, warnings)"""
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = {item.original for item in depsgraph.ids}
@@ -691,6 +666,8 @@ def _archetypes(context, scale, looks, taken):
         else:
             balls[ball.object] = ball
     for obj in archetypes.objects_in(context.scene):
+        if collision.is_collision(obj):
+            continue
         if obj.type != 'MESH' or TYPE_KEY in obj:
             warnings.append(f"{obj.name}: only meshes can be archetypes, left out")
             continue
@@ -708,9 +685,12 @@ def _archetypes(context, scale, looks, taken):
             continue
         (mesh, sections), = meshes
         if ball:
-            mesh.hull = _hull(mesh.positions)
+            if warning := _collide(ball, obj, matrix, mesh, pairs):
+                warnings.append(warning)
             found[obj] = udk.Ball(_identifier(name, names), ball.base_ball, mesh, looks.of(obj, sections))
         else:
+            if owner := pairs.owner(obj):
+                mesh.hulls = pairs.shapes(owner, matrix)
             found[obj] = udk.MeshAsset(mesh.name, mesh, looks.of(obj, sections))
     return found, warnings
 
@@ -763,11 +743,14 @@ def scene_to_map(context, name, options=Options()):
     looks = _Materials(taken, options)
 
     not_in_level = set(archetypes.objects_in(context.scene))
+    pairs = collision.Pairs(context, scale)
 
     depsgraph = context.evaluated_depsgraph_get()
     for instance in depsgraph.object_instances:
         obj, matrix = instance.object, instance.matrix_world.copy()
         if not instance.show_self or (instance.parent if instance.is_instance else obj).original in not_in_level:
+            continue
+        if collision.is_collision(obj.original):                # comes with the mesh it's for
             continue
         marker = obj.original.get(TYPE_KEY)
         component = _component(obj, marker)
@@ -809,7 +792,7 @@ def scene_to_map(context, name, options=Options()):
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
             elif marker in VOLUMES:
                 volumes.append(_volume(obj, marker, matrix, scale, surface))
-                if not _is_convex(obj):
+                if not collision.is_convex(*collision.geometry(obj.data)):
                     warnings.append(f"{obj.name}: volumes can't be hollow or have dents, exported as the convex shape "
                                     "around it")
             else:
@@ -833,13 +816,14 @@ def scene_to_map(context, name, options=Options()):
             traits = _mesh_actor(marker, settings, surface)
             follow = traits.get("kind") == "InterpActor" and settings.generate_kactor
             solid = "heavy" if follow else "convex" if marker else ""
+            owner = None if marker else pairs.owner(obj.original)
             _, rotation, size = matrix.decompose()
             straight = min(size) > 1e-6 and all(
                 abs(a - b) < 1e-4 * max(size) for made, row in
                 zip(rotation.to_matrix() @ Matrix.Diagonal(size), turn) for a, b in zip(made, row))
             if straight:
                 # Unreal can place this itself, so objects with the same geometry share one mesh
-                key = obj.data.as_pointer(), solid
+                key = obj.data.as_pointer(), solid, owner
                 if key not in shared:
                     shared[key] = _meshes(obj, Matrix(), scale, obj.data.name, taken)
                 meshes = shared[key]
@@ -851,9 +835,16 @@ def scene_to_map(context, name, options=Options()):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
-            for mesh, _ in meshes:
-                if solid and mesh.hull is None:
-                    mesh.hull, mesh.heavy = _hull(mesh.positions), solid == "heavy"
+            for i, (mesh, _) in enumerate(meshes):
+                if mesh.hulls or not mesh.solid:                # shared, and done already
+                    continue
+                if owner:
+                    # If the mesh had to be split, the first part has all of it
+                    mesh.hulls = [] if i else pairs.shapes(owner, Matrix() if straight else matrix)
+                    mesh.solid = not i
+                if solid and mesh.solid and not mesh.hulls:
+                    mesh.hulls = [collision.hull(mesh.positions)]
+                mesh.heavy = solid == "heavy"
             made = [udk.MeshActor(mesh, *placing, materials=looks.of(obj, sections), **traits)
                     for mesh, sections in meshes]
             reactors = [actor for mesh, sections in meshes
@@ -873,7 +864,7 @@ def scene_to_map(context, name, options=Options()):
                 if settings.tile_car_collision:
                     # Its own copy, because the tile's is only as solid as its convex shape
                     floors = shared.setdefault((key if straight else obj.name, "floor"), [
-                        replace(mesh, name=_identifier(f"{mesh.name}_CarCollision", taken), hull=None)
+                        replace(mesh, name=_identifier(f"{mesh.name}_CarCollision", taken), hulls=[])
                         for mesh, _ in meshes])
                     x, y, z = placing[2] if straight else (1.0, 1.0, 1.0)
                     floor_scale = x * CAR_FLOOR_SCALE, y * CAR_FLOOR_SCALE, z
@@ -906,7 +897,7 @@ def scene_to_map(context, name, options=Options()):
 
     in_package = {}                     # {object: udk.Ball or udk.MeshAsset}
     if "archetypes" in components:
-        in_package, archetype_warnings = _archetypes(context, scale, looks, taken)
+        in_package, archetype_warnings = _archetypes(context, scale, looks, taken, pairs)
         placed.update(in_package)
         warnings += archetype_warnings
 
@@ -925,7 +916,7 @@ def scene_to_map(context, name, options=Options()):
                           f"(Add > RLMM Toolkit > Gameplay > Pylon){advice}")
     if playable and not spawns:
         raise ExportError(f"A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn){advice}")
-    warnings += looks.finish()
+    warnings += [*looks.finish(), *pairs.warnings]
     nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components, in_package)
     warnings += kismet_warnings
     if playable and "meshes" in components and not any(

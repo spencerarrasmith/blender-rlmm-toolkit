@@ -36,8 +36,10 @@ class Mesh:
     triangles: np.ndarray               # (triangles, 3)
     sections: list                      # how many triangles have each material, in order
     colors: np.ndarray = None           # (vertices, 4) of uint8 as blue, green, red, alpha, or none
-    hull: tuple = None                  # its collision as a convex shape: (vertices, triangles). None: every triangle
-    heavy: bool = False                 # for the hull
+    # Its collision as convex shapes, [(vertices, triangles)], or a sphere, (center, radius). Without: every triangle
+    hulls: list = field(default_factory=list)
+    sphere: tuple = None
+    heavy: bool = False                 # for hulls
     solid: bool = True                  # False: it never collides
 
 
@@ -279,7 +281,7 @@ class Ball:
     """An archetype for a ball. It's in the package, but not in the level."""
     name: str
     base: str                           # the game's ball that it's based on, as Package.Group.Name
-    mesh: Mesh                          # with a hull
+    mesh: Mesh                          # with hulls or a sphere
     materials: list                     # (Game)Material or None for each of the mesh's sections
 
 

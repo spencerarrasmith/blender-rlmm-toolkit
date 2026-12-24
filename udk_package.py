@@ -515,10 +515,21 @@ def _convex_shape(p, vertices, triangles):
 def _body_setup(p, mesh, mesh_ref):
     """The simple collision of a mesh, for what can't collide per triangle."""
     ref = p.export(p.class_("Engine", "RB_BodySetup"), mesh_ref, "RB_BodySetup_0", INNER)
+    shapes = []
+    if mesh.sphere:
+        center, radius = mesh.sphere
+        shapes.append(p.array("SphereElems", 1, b"".join([
+            # A Matrix without a turn, and then the center, each plane with W first
+            p.struct("TM", "Matrix", pack("<16f", 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, *center)),
+            p.float("Radius", radius), p.bool("bNoRBCollision", False), p.bool("bPerPolyShape", False),
+            p.name("None")])))
+    if mesh.hulls:
+        shapes.append(p.array("ConvexElems", len(mesh.hulls), b"".join(
+            _convex_shape(p, *hull) for hull in mesh.hulls)))
     heavy = [p.bool("bEnableContinuousCollisionDetection", True), p.float("MassScale", 5000.0)] if mesh.heavy else []
     p.fill_object(ref, [
         *heavy, p.int("PreCachedPhysDataVersion", PHYSX_DATA_VERSION),
-        p.struct("AggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, _convex_shape(p, *mesh.hull))])],
+        p.struct("AggGeom", "KAggregateGeom", shapes)],
         pack("<i", 0))                                          # cooked PhysX data: none
     return ref
 
@@ -738,7 +749,7 @@ def _mesh_actors(p, level, actors, materials, physical_material):
         """Each mesh once, however often it's placed."""
         if id(mesh) not in stored:
             ref = stored[id(mesh)] = p.export(p.class_("Engine", "StaticMesh"), 0, mesh.name, ASSET)
-            body = _body_setup(p, mesh, ref) if mesh.hull else 0
+            body = _body_setup(p, mesh, ref) if mesh.hulls or mesh.sphere else 0
             native, bulk_at = _static_mesh(mesh, p.new_guid(), body)
             # With simple collision but no shape for it, nothing collides
             p.fill_object(ref, [p.object("BodySetup", body)] if body else [p.bool(name, False) for name in (
@@ -831,8 +842,9 @@ def _mesh_assets(p, assets, materials):
     for asset in assets:
         refs.append(p.export(p.class_("Engine", "StaticMesh"), 0, asset.name, ASSET))
         looks = [materials[id(look)] for look in asset.materials]
-        native, bulk_at = _static_mesh(asset.mesh, p.new_guid(), looks=looks)
-        p.fill_object(refs[-1], [p.bool(name, False) for name in (
+        body = _body_setup(p, asset.mesh, refs[-1]) if asset.mesh.hulls else 0
+        native, bulk_at = _static_mesh(asset.mesh, p.new_guid(), body, looks)
+        p.fill_object(refs[-1], [p.object("BodySetup", body)] if body else [p.bool(name, False) for name in (
             "UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision")], native, [bulk_at])
     return refs
 
