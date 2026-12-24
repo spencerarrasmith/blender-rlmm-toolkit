@@ -14,7 +14,7 @@ from bpy.props import StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import udk_writer as udk
+from . import materials, udk_writer as udk
 from .add_objects import (BOOST_PAD, BOOST_PILL, GOAL, PLAYER_SPAWN, POINT_IN_SPACE, PYLON, SWAG_LIGHT,
                           TYPE_KEY)
 
@@ -67,7 +67,8 @@ def _identifier(text, taken):
 # ------------------------------------------------------------------ meshes
 
 def _meshes(obj, transform, scale, name, taken):
-    """The evaluated object's geometry with `transform` applied, as a list of udk.Mesh.
+    """The evaluated object's geometry with `transform` applied, as a list of pairs: a udk.Mesh, and for
+    each of its sections the index and the material of the slot.
 
     More than one when it has too many vertices for 16-bit indices."""
     mesh = obj.to_mesh()
@@ -88,6 +89,8 @@ def _meshes(obj, transform, scale, name, taken):
         normals = read(mesh.corner_normals, "vector", 3).astype(np.float64)
         corners = read(mesh.loop_triangles, "loops", 3, np.int32)
         corner_vertex = read(mesh.loops, "vertex_index", 1, np.int32)[:, 0]
+        slot_materials = [material and material.original for material in mesh.materials] or [None]
+        slots = np.clip(read(mesh.loop_triangles, "material_index", 1, np.int32)[:, 0], 0, len(slot_materials) - 1)
         uvs = [read(layer.uv, "vector", 2) for layer in list(mesh.uv_layers)[:udk.MAX_UV_CHANNELS]]
     finally:
         obj.to_mesh_clear()
@@ -103,24 +106,31 @@ def _meshes(obj, transform, scale, name, taken):
 
     # Triangles without area have no direction to push things out in
     a, b, c = (positions[corner_vertex[corners[:, k]]].astype(np.float64) for k in range(3))
-    corners = corners[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-6]
+    solid = np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-6
+    corners, slots = corners[solid], slots[solid]
     if not len(corners):
         return []
+    order = np.argsort(slots, kind="stable")                    # Unreal wants the triangles grouped by material
+    corners, slots = corners[order], slots[order]
 
-    # One vertex for each distinct mix of position, normal and UVs
+    # One vertex for each distinct mix of material, position, normal and UVs
     keys = np.concatenate([corner_vertex[:, None], np.round(normals * 127), *(np.round(uv * 4096) for uv in uvs)],
                           axis=1).astype(np.int64)
-    batches = [corners]
-    if len(np.unique(keys[np.unique(corners)], axis=0)) > udk.MAX_VERTICES:
+    batches = [slice(None)]
+    joined = np.column_stack([np.repeat(slots, 3), keys[corners.ravel()]])
+    if len(np.unique(joined, axis=0)) > udk.MAX_VERTICES:
         size = udk.MAX_VERTICES // 3
-        batches = [corners[i:i + size] for i in range(0, len(corners), size)]
+        batches = [slice(i, i + size) for i in range(0, len(corners), size)]
     result = []
     for batch in batches:
-        _, first, index = np.unique(keys[batch.ravel()], axis=0, return_index=True, return_inverse=True)
-        chosen, triangles = batch.ravel()[first], index.reshape(-1, 3)
+        batch_keys = joined.reshape(len(corners), 3, -1)[batch].reshape(-1, joined.shape[1])
+        _, first, index = np.unique(batch_keys, axis=0, return_index=True, return_inverse=True)
+        chosen, triangles = corners[batch].ravel()[first], index.reshape(-1, 3)
         own = positions[corner_vertex[chosen]], normals[chosen], [uv[chosen] for uv in uvs]
         tangents, signs = _tangents(own[0], own[1], own[2][0], triangles)
-        result.append(udk.Mesh(_identifier(name, taken), own[0], own[1], tangents, signs, own[2], triangles))
+        numbers, sizes = np.unique(slots[batch], return_counts=True)
+        result.append((udk.Mesh(_identifier(name, taken), own[0], own[1], tangents, signs, own[2], triangles,
+                                sizes.tolist()), [(int(i), slot_materials[i]) for i in numbers]))
     return result
 
 
@@ -147,6 +157,47 @@ def _tangents(positions, normals, uv, triangles):
     tangents /= length[:, None]
     signs = np.where(np.sum(np.cross(normals, tangents) * sums[1], axis=1) < 0, -1.0, 1.0)
     return tangents, signs
+
+
+# ------------------------------------------------------------------ materials
+
+class _Materials:
+    """Converts Blender materials, each once, and remembers what couldn't be exported."""
+
+    def __init__(self, taken):
+        self.taken, self.converted, self.plain, self.unusable = taken, {}, set(), set()
+        self.painted = False
+
+    def of(self, obj, sections):
+        """For each (slot, the mesh's material there): the udk.Material the object shows, or None."""
+        slots = obj.material_slots
+        return [self.convert(slots[i].material.original if i < len(slots) and slots[i].link == 'OBJECT'
+                             and slots[i].material else material) for i, material in sections]
+
+    def convert(self, material):
+        if material is None:
+            return None
+        if material not in self.converted:
+            node = materials.surface_group(material)
+            if node is None:
+                self.plain.add(material.name)
+                self.converted[material] = None
+            else:
+                values, unusable = materials.read_parameters(node)
+                parent = node.node_tree[materials.GROUP_KEY]
+                self.unusable.update(f"{material.name}: {name}" for name in unusable
+                                     if udk.PARENT_MATERIALS[parent].parameters[name].kind != udk.TEXTURE)
+                self.painted |= parent.startswith("VertexPaint")
+                self.converted[material] = udk.Material(_identifier(material.name, self.taken), parent, values)
+        return self.converted[material]
+
+    def warnings(self):
+        if self.plain:
+            yield "No Rocket League surface, so exported without a material: " + ", ".join(sorted(self.plain))
+        if self.unusable:
+            yield "Linked to nodes that can't be exported, used the value: " + ", ".join(sorted(self.unusable))
+        if self.painted:
+            yield "Textures and vertex colors aren't exported yet, VertexPaint materials show the engine's own textures"
 
 
 # ------------------------------------------------------------------ lights
@@ -257,6 +308,7 @@ def scene_to_map(context, name):
     actors, lights, spawns, pylons, goals, boosts, warnings = [], [], [], [], [], [], []
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush", udk.STICKY_WALLS.lower()}
+    looks = _Materials(taken)
 
     depsgraph = context.evaluated_depsgraph_get()
     for instance in depsgraph.object_instances:
@@ -315,7 +367,8 @@ def scene_to_map(context, name):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
-            actors += [udk.MeshActor(mesh, *placing, sticky=settings.sticky_wheels) for mesh in meshes]
+            actors += [udk.MeshActor(mesh, *placing, sticky=settings.sticky_wheels, materials=looks.of(obj, sections))
+                       for mesh, sections in meshes]
 
     made_points, used = [], {}
     for obj, matrix, source in goal_objects:
@@ -335,6 +388,7 @@ def scene_to_map(context, name):
         raise ExportError(f"A map needs exactly one Pylon, this scene has {len(pylons)} (Add > Rocket League > Pylon)")
     if not spawns:
         raise ExportError("A map needs a Player Spawn (Add > Rocket League > Player Spawn)")
+    warnings += looks.warnings()
     if not actors:
         warnings.append("There are no meshes to drive on")
     if not lights:

@@ -23,12 +23,66 @@ INNER = 0x0007000100000000
 EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
 EDITOR_INNER = 0x0004000100000000
 ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
+MATERIAL = 0x0007000500000000
 
 MAX_VERTICES = 65535                    # index buffers are 16-bit
 MAX_UV_CHANNELS = 4
 MAX_LEAF_TRIANGLES = 5
 PHYSX_DATA_VERSION = 34079889
 STICKY_WALLS = "StickyWalls"
+
+
+# ------------------------------------------------------------------ the engine's materials
+
+SCALAR, VECTOR, TEXTURE = "Scalar", "Vector", "Texture"
+
+
+@dataclass
+class Parameter:
+    """Something a material instance can change. The guid is that of the expression it belongs to."""
+    kind: str
+    guid: str
+    default: object = None
+
+
+@dataclass
+class ParentMaterial:
+    """A material in the engine's EngineDebugMaterials package, by its name there."""
+    guid: str
+    parameters: dict
+
+
+_VERTEX_PAINT = {
+    "SpecularMultValue": Parameter(SCALAR, "D4D65423-43D76084-49B12DA4-677A6609", 1.0),
+    "SpecPower": Parameter(SCALAR, "E3E1940B-48CEEE17-CD632B90-B149EB05", 15.0),
+    "Emissive": Parameter(TEXTURE, "83DB6666-4F336C5B-EBC60AB4-2F4AB045"),
+    "EmissiveMultiply": Parameter(SCALAR, "FF470B90-42E67F6D-5E28CDBB-473F5F87", 10.0),
+    "NormalMultiply": Parameter(VECTOR, "4BA727E8-48652F4E-2683C5B9-7C0822D1", (1.0, 1.0, 1.0, 1.0))}
+
+PARENT_MATERIALS = {
+    # Diffuse2 to Diffuse by the vertices' alpha, times their color
+    "VertexPaint_2Tex_Color": ParentMaterial("905D5BA8-4836D1C5-FA121184-76FB3087", {
+        "Diffuse": Parameter(TEXTURE, "58E49976-497C1059-FBF50696-4A94CA86"),
+        "Diffuse2": Parameter(TEXTURE, "968C694F-41E7A9D0-B05477AF-CEC75175"),
+        "Normal": Parameter(TEXTURE, "5C3956C4-4C358858-AF034E91-6C9C27DA"),
+        "Normal2": Parameter(TEXTURE, "48D402D7-4E60FE46-4A4D569D-1A544867"),
+        "Spec": Parameter(TEXTURE, "3900E298-406195EE-947190A7-F5CA9242"), **_VERTEX_PAINT}),
+    # The sum of the four, times the vertices' red, green, blue and alpha
+    "VertexPaint_4Tex": ParentMaterial("9AD24AA6-454BDF74-16B867B9-7ACB5F10", {
+        "Diffuse": Parameter(TEXTURE, "F7031B51-4F96FCED-15BBE5A9-A38214D0"),
+        "Diffuse2": Parameter(TEXTURE, "91B61AC3-4A3EF175-2E66869E-9CEBAD08"),
+        "Diffuse3": Parameter(TEXTURE, "082438DD-4333E431-EB8AE9AB-4F505974"),
+        "Diffuse4": Parameter(TEXTURE, "5E0302EC-4FD1240B-D15CED9F-D80D23FE"),
+        "Normal": Parameter(TEXTURE, "02824343-4121F8C2-BA5273AA-6971CCFD"),
+        "Normal2": Parameter(TEXTURE, "F0157DF5-4188AD64-B8193281-D8799F34"),
+        "Normal3": Parameter(TEXTURE, "12F7829B-4F283F10-BCAD75B3-FA4E32EF"),
+        "Normal4": Parameter(TEXTURE, "86147938-4FF5C9B7-79A7F7B2-36982D58"),
+        "Spec": Parameter(TEXTURE, "3900E298-406195EE-947190A7-F5CA9242"), **_VERTEX_PAINT}),
+    "LevelColorationLitMaterial": ParentMaterial("666A8337-498B0A5F-8D7A0BBA-39A2D709", {
+        "Color": Parameter(VECTOR, "5222EDDE-4926B482-8A0D60A2-FC49F05B", (0.5, 0.5, 0.5, 0.0))}),
+    "LevelColorationUnlitMaterial": ParentMaterial("B7A32600-4C5C25D9-F0C1199C-89C84A94", {
+        "Color": Parameter(VECTOR, "5F85042F-4E921373-782FB1A2-7CF4356E", (1.0, 0.0, 0.0, 0.0))}),
+}
 
 
 # ------------------------------------------------------------------ what a map is made of
@@ -43,6 +97,15 @@ class Mesh:
     binormal_signs: np.ndarray          # (vertices,) of -1 or 1
     uvs: list                           # one (vertices, 2) array per channel, at least one
     triangles: np.ndarray               # (triangles, 3)
+    sections: list                      # how many triangles have each material, in order
+
+
+@dataclass
+class Material:
+    """An instance of one of the PARENT_MATERIALS."""
+    name: str
+    parent: str
+    values: dict                        # floats and (r, g, b, a) by parameter name
 
 
 @dataclass
@@ -52,6 +115,7 @@ class MeshActor:
     rotation: tuple = (0, 0, 0)
     scale: tuple = (1.0, 1.0, 1.0)
     sticky: bool = False                # wheels hold on to it
+    materials: list = field(default_factory=list)       # Material or None for each of the mesh's sections
 
 
 @dataclass
@@ -262,6 +326,9 @@ class _Package:
         return self.struct("LightingChannels", "LightingChannelContainer",
                            [self.bool(n, True) for n in ("bInitialized", *names)])
 
+    def known_guid(self, name, text):
+        return self.struct(name, "Guid", pack("<4I", *(int(part, 16) for part in text.split("-"))))
+
     def new_guid(self):
         """Unique within the map, but the same every time the same map is written."""
         self._guid_count += 1
@@ -320,7 +387,7 @@ def _packed_normals(vectors, w):
 
 
 def _collision_tree(positions, triangles):
-    """Compact kDOP tree: returns (nodes, triangles in leaf order).
+    """Compact kDOP tree: returns (nodes, the triangles' indices in leaf order).
 
     A complete binary tree that halves the triangles, along the axis they spread most on, until a
     leaf holds at most 5. Leaves aren't stored. A node has one byte per side of its box (3 mins, 3
@@ -361,7 +428,7 @@ def _collision_tree(positions, triangles):
             visit(2 * node + 1 + c, halves[c], children[c])
 
     visit(0, np.arange(len(triangles)), (low.min(axis=0), high.max(axis=0)))
-    return nodes, triangles[np.concatenate(order)]
+    return nodes, np.concatenate(order)
 
 
 def _streaming_factor(positions, uv, triangles):
@@ -391,16 +458,16 @@ def _static_mesh(mesh, guid):
     low, high = positions.min(axis=0), positions.max(axis=0)
     center = (low + high) / 2
     radius = float(np.linalg.norm(positions - center, axis=1).max())
-    nodes, tree_triangles = _collision_tree(positions, triangles)
-    tree = np.zeros((len(triangles), 4), "<u2")                         # 3 vertices, material
-    tree[:, :3] = tree_triangles
+    materials = np.repeat(np.arange(len(mesh.sections)), mesh.sections)
+    nodes, order = _collision_tree(positions, triangles)
+    tree = np.column_stack([triangles, materials])[order].astype("<u2")
 
     raw = np.zeros(len(triangles), _RAW_TRIANGLE)
     raw["positions"] = positions[triangles]
     for channel, uv in enumerate(uvs):
         raw["uvs"][:, :, channel] = uv[triangles]
     raw["colors"], raw["num_uvs"], raw["explicit_normals"] = 255, len(uvs), 1
-    raw["tangent_z"] = mesh.normals[triangles]
+    raw["tangent_z"], raw["material"] = mesh.normals[triangles], materials
     raw = raw.tobytes()
 
     out = [
@@ -410,10 +477,14 @@ def _static_mesh(mesh, guid):
         pack("<i", 18), bytes(16),                                      # version, unused
         pack("<i", 1)]                                                  # one level of detail
     bulk_at = sum(map(len, out))
-    out += [pack("<I3i", 0, len(triangles), len(raw), 0), raw,
-            # one section: material (none), collision x2, shadows, first index, triangles, vertex range, index
-            pack("<10i", 1, 0, 1, 1, 1, 0, len(triangles), 0, count - 1, 0),
-            pack("<3iB", 1, 0, len(triangles), 0)]
+    out += [pack("<I3i", 0, len(triangles), len(raw), 0), raw, pack("<i", len(mesh.sections))]
+    first = 0
+    for index, size in enumerate(mesh.sections):
+        used = triangles[first:first + size]
+        # material (left to the components), collision x2, shadows, first index, triangles, vertex range, index
+        out.append(pack("<9i", 0, 1, 1, 1, first * 3, size, used.min(), used.max(), index))
+        out.append(pack("<3iB", 1, first * 3, size, 0))                 # one fragment: all of it
+        first += size
 
     stride = 8 + 4 * len(uvs)
     vertices = np.empty((count, stride), np.uint8)
@@ -597,6 +668,28 @@ def _boosts(p, level, boosts):
     return actors
 
 
+def _materials(p, materials):
+    """Material instances, each stored once. Returns their references by id."""
+    refs = {id(None): 0}
+    for material in materials:
+        if id(material) in refs:
+            continue
+        parent = PARENT_MATERIALS[material.parent]
+        ref = refs[id(material)] = p.export(p.class_("Engine", "MaterialInstanceConstant"), 0, material.name, MATERIAL)
+        props = []
+        for kind, write in ((SCALAR, p.float), (VECTOR, lambda n, v: p.struct(n, "LinearColor", pack("<4f", *v)))):
+            entries = [p.name_("ParameterName", name) + write("ParameterValue", material.values[name])
+                       + p.known_guid("ExpressionGUID", parameter.guid) + p.name("None")
+                       for name, parameter in parent.parameters.items()
+                       if parameter.kind == kind and name in material.values]
+            if entries:
+                props.append(p.array(f"{kind}ParameterValues", len(entries), b"".join(entries)))
+        p.fill_object(ref, [
+            *props, p.object("Parent", p.asset("EngineDebugMaterials", ("Engine", "Material", material.parent))),
+            p.known_guid("ParentLightingGuid", parent.guid), p.guid("LightingGuid")])
+    return refs
+
+
 def write_map(m):
     """The bytes of a .udk file."""
     p = _Package()
@@ -698,6 +791,8 @@ def write_map(m):
         p.fill_object(sticky, [p.object("PhysicalMaterialProperty", wheels)])
         p.fill_object(wheels, [p.bool("bStickyWheels", True)])
 
+    materials = _materials(p, [material for placed in m.actors for material in placed.materials])
+
     # Meshes, each stored once however often it's placed
     mesh_refs, mesh_actors = {}, []
     collision = [p.bool(n, False) for n in
@@ -716,13 +811,15 @@ def write_map(m):
         if any(abs(s - 1) > 1e-6 for s in placed.scale):
             props.append(p.vector("DrawScale3D", placed.scale))
         p.fill_actor(actor, [*props, p.name_("Tag", "StaticMeshActor"), p.object("CollisionComponent", component)])
-        material = [p.object("PhysMaterialOverride", sticky)] if placed.sticky else []
+        surface = [p.object("PhysMaterialOverride", sticky)] if placed.sticky else []
+        look = [materials[id(material)] for material in placed.materials]
+        look = [p.objects("Materials", look)] if any(look) else []
         p.fill_component(component, [
-            p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3),
+            p.object("StaticMesh", mesh_refs[id(placed.mesh)]), p.int("VertexPositionVersionNumber", 3), *look,
             p.object("ReplacementPrimitive", 0), p.bool("bAcceptsDynamicDecals", True),
             # Placed meshes ignore cars and the ball unless told otherwise
             p.bool("BlockRigidBody", True), p.bool("bDisableAllRigidBody", False),
-            channels("Static"), *material], pack("<i", 0))
+            channels("Static"), *surface], pack("<i", 0))
         mesh_actors.append(actor)
 
     points = _points(p, level, m.points)
