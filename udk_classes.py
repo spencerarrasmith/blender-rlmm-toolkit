@@ -178,7 +178,7 @@ class Goal:
 
 @dataclass
 class Volume:
-    """A box that does something to what's inside."""
+    """A box, or another convex shape, that does something to what's inside."""
     kind: str                           # the class, such as "TriggerVolume"
     location: tuple                     # its center
     rotation: tuple
@@ -186,6 +186,7 @@ class Volume:
     settings: list = field(default_factory=list)        # as in KismetNode
     channel: str = None                 # a value of ERBCollisionChannel, if it isn't the usual one
     surface: Surface = None
+    shape: tuple = None                 # if it isn't a box: (vertices, triangles), along its own axes
 
 
 @dataclass

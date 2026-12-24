@@ -379,34 +379,66 @@ def _empty_model(ref, polys, linked, guid):
         guid, pack("<i", 0)])
 
 
-def _box_model(ref, polys, extent, guid):
-    """Native data of the Model of a box, and of its Polys. `extent` is half the box's size."""
-    corners = BOX_CORNERS * np.array(extent, np.float64)
+def _box_sides(extent):
+    """The shape of a box for _brush_model. `extent` is half its size."""
+    return BOX_CORNERS * np.array(extent, np.float64), BOX_SIDES, BOX_DIRECTIONS, BOX_SIDE_AXES
+
+
+def _convex_sides(vertices, triangles):
+    """The same for a convex shape: its triangles joined into flat sides."""
+    vertices, sides, directions = np.asarray(vertices, np.float64), [], []
+    normals, triangles, sizes = _outwards(vertices, triangles)
+    left = normals.any(axis=1)
+    while left.any():
+        normal = normals[np.where(left, sizes, 0).argmax()]     # the largest triangle has the most exact one
+        same = left & (normals @ normal > 1 - 1e-5)
+        left &= ~same
+        corners = np.unique(triangles[same])
+        # Two directions in the plane of the side, that make a right-handed system with its normal
+        u = np.cross(normal, np.eye(3)[np.abs(normal).argmin()])
+        u /= np.linalg.norm(u)
+        v = np.cross(normal, u)
+        around = vertices[corners] - vertices[corners].mean(axis=0)
+        sides.append(corners[np.argsort(np.arctan2(around @ v, around @ u))].tolist())
+        directions += [normal, u, v]
+    return vertices, sides, np.array(directions), [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(sides))]
+
+
+def _brush_model(ref, polys, shape, guid):
+    """Native data of the Model of a convex brush, and of its Polys.
+
+    `shape`: the corners, the corners of each side, directions, and for each side which of them are its normal and
+    the U and V of its texture."""
+    corners, sides, directions, side_axes = shape
     vectors = lambda values: np.asarray(values, "<f4").tobytes()
-    normals = [BOX_DIRECTIONS[axes[0]] for axes in BOX_SIDE_AXES]
-    distances = [float(np.abs(normal) @ np.array(extent)) for normal in normals]
+    normals = [directions[axes[0]] for axes in side_axes]
+    distances = [float((corners[list(side)] @ normal).max()) for side, normal in zip(sides, normals)]
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    center, last = (low + high) / 2, len(sides) - 1
+    first = np.cumsum([0, *map(len, sides)]).tolist()
 
     nodes = b"".join(
-        pack("<4f3i2Hi4i4B2i", *normal, distance, 4 * i, i, 0, 0, 0, 0, i + 1 if i < 5 else -1, -1, -1, -1,
-             0, 0, 4, 0, -1, -1) for i, (normal, distance) in enumerate(zip(normals, distances)))
+        pack("<4f3i2Hi4i4B2i", *normal, distance, first[i], i, 0, 0, 0, 0, i + 1 if i < last else -1, -1, -1, -1,
+             0, 0, len(sides[i]), 0, -1, -1) for i, (normal, distance) in enumerate(zip(normals, distances)))
     surfaces = b"".join(
         pack("<iI6i4ff2i", 0, VOLUME_FLAGS, side[0], *axes, -1, 0, *normal, distance, 32.0, 3, 0)
-        for side, axes, normal, distance in zip(BOX_SIDES, BOX_SIDE_AXES, normals, distances))
-    vertices = b"".join(pack("<2i4f", corner, -1, 0, 0, 0, 0) for side in BOX_SIDES for corner in side)
-    hull = pack("<7i", 0, 1, 2, 3, 4, 5, -1) + vectors([-np.array(extent), extent])
+        for side, axes, normal, distance in zip(sides, side_axes, normals, distances))
+    vertices = b"".join(pack("<2i4f", corner, -1, 0, 0, 0, 0) for side in sides for corner in side)
+    hull = pack(f"<{len(sides) + 1}i", *range(len(sides)), -1) + vectors([low, high])
     model = b"".join([
-        pack("<7f", 0, 0, 0, *extent, float(np.linalg.norm(extent))),
-        _bulk_array(12, vectors(BOX_DIRECTIONS)), _bulk_array(12, vectors(corners)), _bulk_array(64, nodes),
-        pack("<2i", ref, 6), surfaces, _bulk_array(24, vertices), pack("<3i", 4, 0, polys),
+        pack("<7f", *center, *((high - low) / 2), float(np.linalg.norm(corners - center, axis=1).max())),
+        _bulk_array(12, vectors(directions)), _bulk_array(12, vectors(corners)), _bulk_array(64, nodes),
+        pack("<2i", ref, len(sides)), surfaces, _bulk_array(24, vertices), pack("<3i", 4, 0, polys),
         _bulk_array(4, hull), pack("<2i", 4, 0), pack("<2i", 1, 0), pack("<2i", 4, 0), pack("<3i", 8, 36, 0),
         guid, pack("<i", 1), BOX_LIGHTMASS])
 
     def polygons(none):
         """`none`: the name None, which only the package can encode."""
-        return pack("<3i", 6, 6, polys) + b"".join(b"".join([
-            vectors(corners[side[0]]), vectors(BOX_DIRECTIONS[list(axes)]), pack("<i", 4), vectors(corners[list(side)]),
+        return pack("<3i", len(sides), len(sides), polys) + b"".join(b"".join([
+            vectors(corners[side[0]]), vectors(directions[list(axes)]), pack("<i", len(side)),
+            vectors(corners[list(side)]),
             pack("<Ii", VOLUME_FLAGS, 0), none, pack("<3i", 0, i, -1), pack("<fi", 32.0, 3), BOX_LIGHTMASS, none])
-            for i, (side, axes) in enumerate(zip(BOX_SIDES, BOX_SIDE_AXES)))
+            for i, (side, axes) in enumerate(zip(sides, side_axes)))
     return model, polygons
 
 
@@ -439,16 +471,24 @@ def _distinct(directions, signed):
     return kept
 
 
-def _convex_shape(p, vertices, triangles):
-    """An element of ConvexElems. `triangles` may face either way."""
-    vertices = np.asarray(vertices, np.float64)
+def _outwards(vertices, triangles):
+    """For the triangles of a convex shape, which may face either way: their normals, which point outwards or are 0 if
+    there is no area, the triangles the way UDK has them, facing inwards, and twice their areas."""
     a, b, c = (vertices[triangles[:, k]] for k in range(3))
     normals = np.cross(b - a, c - a)
     size = np.linalg.norm(normals, axis=1)
     inwards = np.einsum("ij,ij->i", normals, a - vertices.mean(axis=0)) < 0
-    triangles = np.where(inwards[:, None], triangles, triangles[:, ::-1])       # UDK has them face inwards
+    triangles = np.where(inwards[:, None], triangles, triangles[:, ::-1])
     normals = np.where(inwards[:, None], -normals, normals) / np.maximum(size, 1e-12)[:, None]
-    solid = size > 1e-3
+    normals[size <= 1e-3] = 0
+    return normals, triangles, size
+
+
+def _convex_shape(p, vertices, triangles):
+    """An element of ConvexElems. `triangles` may face either way."""
+    vertices = np.asarray(vertices, np.float64)
+    normals, triangles, _ = _outwards(vertices, triangles)
+    solid = normals.any(axis=1)
     faces = _distinct(normals[solid], signed=True)
 
     sides = {}                                                  # {edge: the normals beside it}
@@ -582,14 +622,17 @@ def _physical_materials(p, actors):
     return physical_material
 
 
-def _brush(p, volume, i, component, extent, *settings):
-    """Fill the BrushComponent of a volume, and make its Model, a box. Returns the Model."""
+def _brush(p, volume, i, component, extent, *settings, shape=None):
+    """Fill the BrushComponent of a volume, and make its Model. Returns the Model. `extent`: half its size if it's a
+    box, `shape`: (vertices, triangles) if it's another convex shape."""
     model = p.export(p.class_("Engine", "Model"), volume, f"Model_{i}", INNER)
     polys = p.export(p.class_("Engine", "Polys"), model, f"Polys_{i}", INNER)
-    native, polygons = _box_model(model, polys, extent, p.new_guid())
+    native, polygons = _brush_model(model, polys, _convex_sides(*shape) if shape else _box_sides(extent), p.new_guid())
+    collision = _box_collision(p, extent) if not shape else p.struct(
+        "BrushAggGeom", "KAggregateGeom", [p.array("ConvexElems", 1, _convex_shape(p, *shape))])
     p.fill_object(model, native=native)
     p.fill_object(polys, native=polygons(p.name("None")))
-    p.fill_component(component, [p.object("Brush", model), _box_collision(p, extent),
+    p.fill_component(component, [p.object("Brush", model), collision,
                                  p.object("ReplacementPrimitive", 0), *settings], pack("<i", 0))
     return model
 
@@ -607,7 +650,7 @@ def _volumes(p, level, volumes, first, physical_material):
                                  p.default(package(volume), volume.kind, "BrushComponent", "BrushComponent0"))
             channel = [p.enum("RBChannel", "ERBCollisionChannel", volume.channel)] if volume.channel else []
             surface = [p.object("PhysMaterialOverride", physical_material(volume.surface))] if volume.surface else []
-            model = _brush(p, ref, i, component, volume.extent, *channel, *surface)
+            model = _brush(p, ref, i, component, volume.extent, *channel, *surface, shape=volume.shape)
             p.fill_actor(ref, [
                 *(p.setting(*setting, refer) for setting in volume.settings), p.object("Brush", model),
                 p.object("BrushComponent", component), p.vector("Location", volume.location),

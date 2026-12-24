@@ -519,6 +519,29 @@ def _is_box(obj):
                for polygon in obj.data.polygons for i in polygon.vertices)
 
 
+def _is_convex(obj):
+    """Whether all of the object is on one side of each of its faces."""
+    mesh = obj.data
+    points = np.array([mesh.vertices[i].co for i in {i for polygon in mesh.polygons for i in polygon.vertices}])
+    margin = 1e-3 * max(np.ptp(points, axis=0).max(), 1e-6)
+    for polygon in mesh.polygons:
+        beyond = (points - np.array(polygon.center)) @ np.array(polygon.normal)
+        if beyond.max() > margin and beyond.min() < -margin:
+            return False
+    return True
+
+
+def _volume_shape(obj, matrix, scale, location, rotation):
+    """The convex shape around the object's faces: (vertices, triangles), for an actor that's placed like this."""
+    mesh = obj.data
+    used = sorted({i for polygon in mesh.polygons for i in polygon.vertices})
+    points = np.array([_mirror(matrix @ mesh.vertices[i].co) * scale for i in used]) - np.array(location)
+    (sp, cp), (sy, cy), (sr, cr) = ((math.sin(a), math.cos(a)) for a in (v * math.tau / 65536 for v in rotation))
+    axes = np.array([(cp * cy, cp * sy, sp), (sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp),
+                     (-cr * sp * cy - sr * sy, sr * cy - cr * sp * sy, cr * cp)])
+    return _hull(points @ axes.T)
+
+
 def _volume(obj, marker, matrix, scale, surface):
     """The udk.Volume. Objects in its settings are Blender's."""
     settings, values = obj.original.rlmm, []
@@ -547,8 +570,10 @@ def _volume(obj, marker, matrix, scale, surface):
                   ("bOverrideWorldPostProcessChain", "bool", settings.look_override_chain),
                   ("Settings", {"struct": "PostProcessSettings"}, [*switches, *changed]),
                   ("bEnabled", "bool", settings.look_enabled)]
-    return udk.Volume(VOLUMES[marker], *_box(obj, matrix, scale)[1], values,
-                      settings.blocking_channel if solid else None, surface if solid else None)
+    placing = _box(obj, matrix, scale)[1]
+    return udk.Volume(VOLUMES[marker], *placing, values, settings.blocking_channel if solid else None,
+                      surface if solid else None,
+                      None if _is_box(obj) else _volume_shape(obj, matrix, scale, *placing[:2]))
 
 
 def _goal(obj, matrix, scale, orientation, direction):
@@ -771,14 +796,15 @@ def scene_to_map(context, name, options=Options()):
             if min(abs(s) for s in matrix.to_scale()) < 1e-6:
                 warnings.append(f"{obj.name}: scaled to nothing, skipped")
                 continue
-            if _sheared(turn):
+            if _sheared(turn) and (marker not in VOLUMES or _is_box(obj)):
                 warnings.append(f"{obj.name}: can't be slanted, exported straight")
             if marker == GOAL:
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
             elif marker in VOLUMES:
                 volumes.append(_volume(obj, marker, matrix, scale, surface))
-                if not _is_box(obj):
-                    warnings.append(f"{obj.name}: volumes can only be boxes, exported as the box around it")
+                if not _is_convex(obj):
+                    warnings.append(f"{obj.name}: volumes can't be hollow or have dents, exported as the convex shape "
+                                    "around it")
             else:
                 boosts.append(_boost(obj, marker, matrix, scale, looks.of_boost(obj, marker)))
         elif marker == SWAG_LIGHT:
