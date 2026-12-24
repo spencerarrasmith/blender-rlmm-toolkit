@@ -35,7 +35,7 @@ class RLMM_UL_streamed_levels(bpy.types.UIList):
 
 
 class RLMM_OT_streamed_level_add(bpy.types.Operator):
-    """Add a level that the game loads together with this map"""
+    """Stream an in-game package"""
     bl_idname = "rlmm.streamed_level_add"
     bl_label = "Add Streamed Level"
     bl_options = {'UNDO', 'INTERNAL'}
@@ -48,7 +48,7 @@ class RLMM_OT_streamed_level_add(bpy.types.Operator):
 
 
 class RLMM_OT_streamed_level_remove(bpy.types.Operator):
-    """Remove the selected level from the list"""
+    """Remove level"""
     bl_idname = "rlmm.streamed_level_remove"
     bl_label = "Remove Streamed Level"
     bl_options = {'UNDO', 'INTERNAL'}
@@ -117,6 +117,18 @@ class RLMM_PT_archetypes(_SidebarPanel, bpy.types.Panel):
             layout.label(text=f"{BALL_FOLDER}.{archetype.name}", icon='PACKAGE')       # for Kismet
 
 
+class RLMM_PT_prefabs(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Prefabs"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.active = layout.enabled = context.mode == 'OBJECT'       # other modes have shelves of their own
+        layout.prop(context.space_data, "show_region_asset_shelf", text="Show Prefabs", icon='ASSET_MANAGER',
+                    toggle=True)
+        if context.space_data.show_region_asset_shelf:
+            layout.label(text="Drag them in from below")
+
+
 class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
     bl_label = "Export"
 
@@ -132,7 +144,8 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
-            RLMM_UL_archetypes, RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_export)
+            RLMM_UL_archetypes, RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_prefabs,
+            RLMM_PT_export)
 
 
 def register():

@@ -5,11 +5,11 @@ Each feature lives in its own module with register() and unregister(). To add on
 here and list it in _modules.
 """
 from . import (add_objects, archetypes, export_udk, icons, kismet, kismet_text, materials, object_panels,
-               physical_materials, settings, sidebar)
+               physical_materials, prefabs, settings, sidebar)
 
 # icons and settings first, the others use them
-_modules = (icons, settings, materials, physical_materials, add_objects, archetypes, export_udk, object_panels,
-            sidebar, kismet, kismet_text)
+_modules = (icons, settings, materials, physical_materials, add_objects, archetypes, prefabs, export_udk,
+            object_panels, sidebar, kismet, kismet_text)
 
 
 def register():

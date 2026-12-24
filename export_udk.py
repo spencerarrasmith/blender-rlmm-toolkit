@@ -20,7 +20,7 @@ from mathutils import Matrix, Vector
 from . import archetypes, collision, kismet, materials, physical_materials, textures, udk_classes as udk, udk_package
 from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
-                          POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
+                          POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
 from .settings import LOOKS
 from .udk_definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
                               POST_PROCESS_SWITCHES, TEXTURE)
@@ -238,7 +238,7 @@ def _tile_pieces(scale, taken):
     """What a Dropshot tile refers to besides its own mesh: its collision, and an empty mesh.
 
     A mesh can't be stored without any triangles, so the empty one has one that is too small to see."""
-    side = TILE_WIDTH * scale / 2
+    side = DROPSHOT_TILE_WIDTH * scale / 2
     corner = 2 * side / math.sqrt(3)
     empty = _plain_mesh(_identifier("Empty", taken), [(0, 0, 0), (0, 0.1, 0), (0.1, 0, 0)], [(0, 1, 2)])
     empty.solid = False
@@ -609,7 +609,7 @@ def _finish_tiles(tiles, scale, taken):
     places = np.array([tile.location for tile, _ in tiles])
     sizes, teams = np.array([size for _, size in tiles]), np.array([tile.team for tile, _ in tiles])
     for i, (tile, size) in enumerate(tiles):
-        reach = 1.05 * TILE_WIDTH * scale * np.maximum(sizes, size)
+        reach = 1.05 * DROPSHOT_TILE_WIDTH * scale * np.maximum(sizes, size)
         near = (np.linalg.norm(places - places[i], axis=1) < reach) & (teams == tile.team)
         near[i] = False
         tile.pieces, tile.neighbors = pieces, [tiles[k][0] for k in np.flatnonzero(near)]

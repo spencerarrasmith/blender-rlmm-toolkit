@@ -3,7 +3,7 @@
 
 Meshes come from assets/rlmm_assets.blend. To add one, open that file in Blender, model it as an
 object with the name it should have here, and save. Its scale is applied, its location and rotation
-are ignored. Then add an operator and a menu entry below.
+are ignored. Then add an operator and a menu entry below. The rings in there are prefabs, see prefabs.py.
 """
 import itertools
 import math
@@ -35,7 +35,7 @@ POST_PROCESS_VOLUME = "POST_PROCESS_VOLUME"
 TRIGGER_VOLUME = "TRIGGER_VOLUME"
 DROPSHOT_TILE = "DROPSHOT_TILE"
 
-TILE_WIDTH = 7.68               # of a Dropshot tile, from side to side. Its neighbors are this far away
+DROPSHOT_TILE_WIDTH = 7.68               # of a Dropshot tile, from side to side. Its neighbors are this far away
 
 
 # What the boosts' meshes look like in the game, as UDK writes it
@@ -104,7 +104,7 @@ def _force_mesh():
 
 
 def _swag_light_mesh():
-    """An arrow for each of the six directions."""
+    """A cluster of 6 directional lights for clean illumination."""
     def make():
         vertices, edges = [], []
         for axis, sign in itertools.product(range(3), (-1, 1)):
@@ -163,7 +163,7 @@ def _tile_mesh():
     name = "RLMM_DropshotTile"
     mesh = bpy.data.meshes.get(name)
     if mesh is None:
-        radius = TILE_WIDTH / math.sqrt(3)
+        radius = DROPSHOT_TILE_WIDTH / math.sqrt(3)
         corners = [(radius * math.cos(math.tau * i / 6), radius * math.sin(math.tau * i / 6), 0.0) for i in range(6)]
         mesh = bpy.data.meshes.new(name)
         mesh.from_pydata([(0.0, 0.0, 0.0), *corners], [], [(0, i + 1, (i + 1) % 6 + 1) for i in range(6)])
@@ -232,21 +232,21 @@ class _AddMarker(AddObjectHelper):
 
 
 class RLMM_OT_add_player_spawn(_AddMarker, bpy.types.Operator):
-    """Add a point where players spawn"""
+    """Spawn or respawn point"""
     bl_idname = "rlmm.add_player_spawn"
     bl_label = "Player Spawn"
     marker_type = PLAYER_SPAWN
 
 
 class RLMM_OT_add_pylon(_AddMarker, bpy.types.Operator):
-    """Add the pylon, which marks the center of the field. Every map needs one"""
+    """Configure field center and size"""
     bl_idname = "rlmm.add_pylon"
     bl_label = "Pylon"
     marker_type = PYLON
 
 
 class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
-    """Add a goal, with a Point In Space on its front. The front is where the ball comes in, and faces -Y"""
+    """0 = Award point to Blue, 1 = Orange"""
     bl_idname = "rlmm.add_goal"
     bl_label = "Goal"
     marker_type = GOAL
@@ -264,7 +264,7 @@ class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_point_in_space(_AddMarker, bpy.types.Operator):
-    """Add a point that other objects can refer to, such as goals. It looks towards its own -Y"""
+    """Reference point for kismet or other objects"""
     bl_idname = "rlmm.add_point_in_space"
     bl_label = "Point In Space"
     marker_type = POINT_IN_SPACE
@@ -274,7 +274,7 @@ class RLMM_OT_add_point_in_space(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_path_node(_AddMarker, bpy.types.Operator):
-    """Add a Point In Space that Kismet can move while the map runs"""
+    """Movable point in space"""
     bl_idname = "rlmm.add_path_node"
     bl_label = "Dynamic PathNode"
     marker_type = PATH_NODE
@@ -284,7 +284,7 @@ class RLMM_OT_add_path_node(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_boost_pad(_AddMarker, bpy.types.Operator):
-    """Add a small boost pad"""
+    """Small boost"""
     bl_idname = "rlmm.add_boost_pad"
     bl_label = "Boost Pad"
     marker_type = BOOST_PAD
@@ -292,7 +292,7 @@ class RLMM_OT_add_boost_pad(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_boost_pill(_AddMarker, bpy.types.Operator):
-    """Add a big boost, which fills the tank"""
+    """Big boost"""
     bl_idname = "rlmm.add_boost_pill"
     bl_label = "Boost Pill"
     marker_type = BOOST_PILL
@@ -300,7 +300,7 @@ class RLMM_OT_add_boost_pill(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
-    """Add six suns that light everything from all sides. Only the one from above casts shadows"""
+    """Preconfigured light cluster which casts shadows from above"""
     bl_idname = "rlmm.add_swag_light"
     bl_label = "SwagLight"
     marker_type = SWAG_LIGHT
@@ -310,7 +310,7 @@ class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_cube_capture(_AddMarker, bpy.types.Operator):
-    """Add a point that takes a picture of everything around it, for reflections on cars and shiny materials"""
+    """Capture reflection map for metallic surfaces"""
     bl_idname = "rlmm.add_cube_capture"
     bl_label = "SceneCaptureCubeMapActor"
     marker_type = CUBE_CAPTURE
@@ -320,7 +320,7 @@ class RLMM_OT_add_cube_capture(_AddMarker, bpy.types.Operator):
 
 
 class RLMM_OT_add_camera(AddObjectHelper, bpy.types.Operator):
-    """Add a Blender camera that also becomes a CameraActor in the map, for Kismet to refer to"""
+    """Viewpoint upon map load"""
     bl_idname = "rlmm.add_camera"
     bl_label = "Camera"
     bl_options = {'REGISTER', 'UNDO'}
@@ -344,21 +344,21 @@ class _AddVolume(_AddMarker):
 
 
 class RLMM_OT_add_blocking_volume(_AddVolume, bpy.types.Operator):
-    """Add an invisible box that things can't go through"""
+    """Volume with collision"""
     bl_idname = "rlmm.add_blocking_volume"
     bl_label = "Blocking Volume"
     marker_type = BLOCKING_VOLUME
 
 
 class RLMM_OT_add_dynamic_trigger_volume(_AddVolume, bpy.types.Operator):
-    """Add a trigger that Kismet can move"""
+    """Movable trigger volume"""
     bl_idname = "rlmm.add_dynamic_trigger_volume"
     bl_label = "Dynamic Trigger Volume"
     marker_type = DYNAMIC_TRIGGER_VOLUME
 
 
 class RLMM_OT_add_force_volume(_AddVolume, bpy.types.Operator):
-    """Add a box that pushes what's inside, normally towards its own +X"""
+    """Volume which imparts a force"""
     bl_idname = "rlmm.add_force_volume"
     bl_label = "Force Volume"
     marker_type = FORCE_VOLUME
@@ -368,28 +368,28 @@ class RLMM_OT_add_force_volume(_AddVolume, bpy.types.Operator):
 
 
 class RLMM_OT_add_gravity_volume(_AddVolume, bpy.types.Operator):
-    """Add a box with its own gravity"""
+    """Volume with custom gravity"""
     bl_idname = "rlmm.add_gravity_volume"
     bl_label = "Gravity Volume"
     marker_type = GRAVITY_VOLUME
 
 
 class RLMM_OT_add_post_process_volume(_AddVolume, bpy.types.Operator):
-    """Add a box that changes the look of the picture while the camera is in it"""
+    """Volume which provides screenspace effects"""
     bl_idname = "rlmm.add_post_process_volume"
     bl_label = "Post Process Volume"
     marker_type = POST_PROCESS_VOLUME
 
 
 class RLMM_OT_add_trigger_volume(_AddVolume, bpy.types.Operator):
-    """Add a box that sets off a Touch event in Kismet"""
+    """Volume which triggers kismet event"""
     bl_idname = "rlmm.add_trigger_volume"
     bl_label = "Trigger Volume"
     marker_type = TRIGGER_VOLUME
 
 
 class RLMM_OT_add_dropshot_tile(_AddMarker, bpy.types.Operator):
-    """Add a floor tile that breaks, as in Dropshot. Use linked duplicates or instances to make a floor"""
+    """Floor tile for Dropshot"""
     bl_idname = "rlmm.add_dropshot_tile"
     bl_label = "Dropshot Tile"
     marker_type = DROPSHOT_TILE
@@ -415,14 +415,14 @@ class _AddActor(_AddMarker):
 
 
 class RLMM_OT_add_interp_actor(_AddActor, bpy.types.Operator):
-    """Add a mesh that Kismet and Matinee can move. For collision, turn on Generate KActor in its settings"""
+    """Movable mesh. For collision, turn on Generate KActor in its settings."""
     bl_idname = "rlmm.add_interp_actor"
     bl_label = "InterpActor"
     actor_type = 'InterpActor'
 
 
 class RLMM_OT_add_car_demo_actor(_AddActor, bpy.types.Operator):
-    """Add a mesh that demolishes the cars that touch it"""
+    """Mesh which demolishes the player"""
     bl_idname = "rlmm.add_car_demo_actor"
     bl_label = "CarDemoActor"
     actor_type = 'CarDemoActor_TA'
