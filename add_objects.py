@@ -197,8 +197,10 @@ class RLMM_MT_add(bpy.types.Menu):
         self.layout.operator(RLMM_OT_add_pylon.bl_idname, icon='EMPTY_AXIS')
         self.layout.operator(RLMM_OT_add_goal.bl_idname, icon='CUBE')
         self.layout.operator(RLMM_OT_add_point_in_space.bl_idname, icon='EMPTY_ARROWS')
+        self.layout.separator()
         self.layout.operator(RLMM_OT_add_boost_pad.bl_idname, icon='MESH_CYLINDER')
         self.layout.operator(RLMM_OT_add_boost_pill.bl_idname, icon='MESH_CAPSULE')
+        self.layout.separator()
         _draw_swag_light(self, context)
 
 
