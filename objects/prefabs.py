@@ -11,7 +11,7 @@ from pathlib import Path
 
 import bpy
 
-from .add_objects import ASSET_LIBRARY
+from .add import ASSET_LIBRARY
 
 LIBRARY = "RLMM Toolkit"                # what the asset library is called in the preferences and the Asset Browser
 SOURCE_KEY = "rlmm_prefab"              # the custom property that says what a mesh or material is called in there

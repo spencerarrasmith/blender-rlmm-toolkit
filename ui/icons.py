@@ -17,7 +17,7 @@ def register():
     global _previews
     _previews = bpy.utils.previews.new()
     for name, file in _FILES.items():
-        _previews.load(name, str(Path(__file__).parent / "assets" / file), 'IMAGE')
+        _previews.load(name, str(Path(__file__).parents[1] / "assets" / file), 'IMAGE')
 
 
 def unregister():

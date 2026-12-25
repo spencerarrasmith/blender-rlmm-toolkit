@@ -16,7 +16,7 @@ import numpy as np
 from bpy_extras.anim_utils import action_get_channelbag_for_slot
 from mathutils import Matrix, Vector
 
-from . import udk_classes as udk
+from ..udk import classes as udk
 
 MIRROR = Matrix.Diagonal((1, -1, 1))    # from Blender's axes to Unreal's
 PLACE_ERROR, TURN_ERROR = 0.05, 0.02    # how far off keys may be, in Unreal units and in degrees
@@ -228,7 +228,7 @@ def _can_move(item):
 
 
 def animations(context, wanted, bodies, scale, identifier):
-    """{(track, relative): udk_classes.Animation} and warnings, for a set of such pairs.
+    """{(track, relative): udk.Animation} and warnings, for a set of such pairs.
     bodies: {object: (its matrix, [what it is in the map])}. identifier: makes a name from text
     that isn't in a set of others yet."""
     scene, made, warnings = context.scene, {}, []

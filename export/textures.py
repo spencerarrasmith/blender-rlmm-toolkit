@@ -4,8 +4,8 @@ Blender. Pictures are (height, width, 3) arrays of uint8 with the top row first.
 """
 import numpy as np
 
-from .udk_classes import Texture
-from .udk_definitions import MAX_TEXTURE_SIZE
+from ..udk.classes import Texture
+from ..udk.definitions import MAX_TEXTURE_SIZE
 
 _BLOCKS_AT_ONCE = 1 << 15               # keeps the memory it takes in check
 
@@ -153,7 +153,7 @@ def dxt1(picture):
 # ------------------------------------------------------------------ textures
 
 def texture(name, picture, srgb=True, normal=False, mipmaps=True, resize=True, limit=MAX_TEXTURE_SIZE):
-    """A picture as a udk_classes.Texture. Its size becomes a power of two.
+    """A picture as a udk Texture. Its size becomes a power of two.
 
     Without `resize`, other sizes stay as they are, if neither side is over `limit`. Those can't have mipmaps, and only
     a multiple of 4 can be compressed."""

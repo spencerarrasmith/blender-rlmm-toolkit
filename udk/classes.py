@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a map is made of, as udk_package takes it. Everything is in Unreal space, which udk_package describes."""
+"""What a map is made of, as package.py takes it. Everything is in Unreal space, which package.py describes."""
 from dataclasses import dataclass, field
 
 import numpy as np

@@ -13,9 +13,10 @@ import bpy
 from bpy_extras.object_utils import AddObjectHelper, object_data_add
 from mathutils import Matrix
 
-from . import icons, materials
+from ..ui import icons
+from . import materials
 
-ASSET_LIBRARY = Path(__file__).parent / "assets" / "rlmm_assets.blend"
+ASSET_LIBRARY = Path(__file__).parents[1] / "assets" / "rlmm_assets.blend"
 
 TYPE_KEY = "rlmm_type"          # the custom property that says what an object is, whatever it's renamed to
 PLAYER_SPAWN = "PLAYER_SPAWN"

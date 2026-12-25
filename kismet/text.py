@@ -17,7 +17,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, StringProperty
 
-from . import kismet
+from . import nodes as kismet
 
 _ATTRIBUTE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 _SETTING = re.compile(r"(\w+)(?:[(\[](\d+)[)\]])?\s*=\s*(.*)", re.DOTALL)

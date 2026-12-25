@@ -2,14 +2,15 @@
 """The "RLMM Toolkit" panel in the Properties editor's Object tab. What it shows depends on the object."""
 import bpy
 
-from . import icons, physical_materials
-from .add_objects import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
-                          FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
-                          TYPE_KEY)
-from .collision import MESH_TYPES, PREFIX, has_shapes
-from .export_udk import LIGHT_KINDS
-from .settings import LOOKS
-from .udk_definitions import LIGHTING_CHANNELS
+from ..export.collision import MESH_TYPES, PREFIX, has_shapes
+from ..export.scene import LIGHT_KINDS
+from ..objects import physical_materials
+from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
+                           FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
+                           TYPE_KEY)
+from ..objects.settings import LOOKS
+from ..udk.definitions import LIGHTING_CHANNELS
+from . import icons
 
 
 def _draw_player_spawn(layout, settings):

@@ -4,7 +4,7 @@ import struct
 
 import numpy as np
 
-from .udk_classes import Light, Parameter, ParentMaterial
+from .classes import Light, Parameter, ParentMaterial
 
 # Object flags, as UDK sets them
 ACTOR = 0x0207000100000000              # has a script state frame

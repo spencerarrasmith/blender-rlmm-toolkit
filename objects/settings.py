@@ -10,10 +10,11 @@ import bpy
 from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, EnumProperty, FloatProperty,
                        FloatVectorProperty, IntProperty, PointerProperty, StringProperty)
 
+from .. import __package__ as base_package
+from ..udk.definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
 from . import archetypes
-from .add_objects import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
+from .add import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
 from .physical_materials import is_physical_material
-from .udk_definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
 
 
 def _is_point(self, obj):
@@ -77,7 +78,7 @@ def _look(label, description, default):
 
 
 # The game's levels, those of each arena together
-LEVELS = (Path(__file__).parent / "assets" / "levels.txt").read_text(encoding="utf-8").split()
+LEVELS = (Path(__file__).parents[1] / "assets" / "levels.txt").read_text(encoding="utf-8").split()
 
 
 def _game_levels(self, context, text):
@@ -126,7 +127,7 @@ def _changed(self, context):
 
 class RLMM_Preferences(bpy.types.AddonPreferences):
     """The same for all files, because it's about the computer and not the map."""
-    bl_idname = __package__
+    bl_idname = base_package
 
     copy_folder: StringProperty(
         name="Also Copy To", description="A second folder to export a copy to",

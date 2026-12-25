@@ -16,9 +16,9 @@ import re
 
 import bpy
 
-from . import icons
-from .udk_classes import GameMaterial
-from .udk_definitions import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
+from ..ui import icons
+from ..udk.classes import GameMaterial
+from ..udk.definitions import PARENT_MATERIALS, SCALAR, TEXTURE, VECTOR
 
 GROUP_KEY = "rlmm_material"             # the custom property that holds the engine's name for it
 VERSION_KEY, VERSION = "rlmm_version", 2        # raise it when the groups change, so that files get the new ones
@@ -361,7 +361,7 @@ def use_dummy(mesh, reference):
 
 
 def parse_reference(reference):
-    """The udk_classes.GameMaterial for something like Material'Package.Group.Name', or None."""
+    """The udk GameMaterial for something like Material'Package.Group.Name', or None."""
     found = re.fullmatch(r"(Material|DecalMaterial|MaterialInstanceConstant|MaterialInstanceTimeVarying)"
                          r"'([\w-]+(?:\.[\w-]+)+)'", reference.strip())
     return found and GameMaterial(*found.groups())
@@ -372,7 +372,7 @@ def is_dummy(material):
 
 
 def game_material(material):
-    """The udk_classes.GameMaterial that a Dummy Asset stands for, or None."""
+    """The udk GameMaterial that a Dummy Asset stands for, or None."""
     return parse_reference(material.rlmm.dummy_asset) if is_dummy(material) else None
 
 

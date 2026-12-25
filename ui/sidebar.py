@@ -2,10 +2,11 @@
 """The "RLMM Toolkit" tab in the 3D viewport's sidebar (press N)."""
 import bpy
 
-from .archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
-from .collision import PREFIX, is_collision, partner
-from .export_udk import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
-from .udk_definitions import BALL_FOLDER
+from .. import __package__ as base_package
+from ..export.collision import PREFIX, is_collision, partner
+from ..export.scene import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
+from ..objects.archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
+from ..udk.definitions import BALL_FOLDER
 
 
 class _SidebarPanel:
@@ -140,7 +141,7 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
                         text=f"Export Again to {last[0].name}" if last else "Export Again")
         column = layout.column()
         column.label(text="Also Copy To:")
-        column.prop(context.preferences.addons[__package__].preferences, "copy_folder", text="")
+        column.prop(context.preferences.addons[base_package].preferences, "copy_folder", text="")
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,

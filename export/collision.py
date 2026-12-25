@@ -11,7 +11,7 @@ import bmesh
 import bpy
 import numpy as np
 
-from .add_objects import TYPE_KEY
+from ..objects.add import TYPE_KEY
 
 PREFIX = "UCX_"
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}       # everything that has faces

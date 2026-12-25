@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File > Export > RLMM Toolkit Map (.udk): turns the scene into a Map for udk_package.
+"""File > Export > RLMM Toolkit Map (.udk): turns the scene into a Map for udk/package.py.
 
 Blender is right-handed and Unreal left-handed, both with Z up, so Y is negated throughout. That
 also turns Blender's counter-clockwise front faces into the clockwise ones Unreal wants.
@@ -17,14 +17,18 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import (archetypes, collision, kismet, materials, matinee, physical_materials, textures, udk_classes as udk,
-               udk_package)
-from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
-                          DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
-                          POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
-from .settings import LOOKS
-from .udk_definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
-                              POST_PROCESS_SWITCHES, TEXTURE)
+from .. import __package__ as base_package
+from ..kismet import export as kismet
+from ..objects import archetypes, materials, physical_materials
+from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
+                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
+                           POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME,
+                           TYPE_KEY)
+from ..objects.settings import LOOKS
+from ..udk import classes as udk, package
+from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
+                               POST_PROCESS_SWITCHES, TEXTURE)
+from . import collision, matinee, textures
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
@@ -983,7 +987,7 @@ class _ExportOptions:
                           int(self.max_texture_size))
         try:
             scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()), options)
-            data = udk_package.write_map(scene_map)
+            data = package.write_map(scene_map)
             path.write_bytes(data)
         except (ExportError, OSError) as error:
             self.report({'ERROR'}, str(error))
@@ -996,7 +1000,7 @@ class _ExportOptions:
             summary += f". Limited to {' and '.join(limits)}"
         if left_out := [label for name, label, *_ in COMPONENTS if name not in options.components]:
             summary += f". Left out: {', '.join(left_out)}"
-        if folder := context.preferences.addons[__package__].preferences.copy_folder:
+        if folder := context.preferences.addons[base_package].preferences.copy_folder:
             copy = Path(bpy.path.abspath(folder), path.name)
             try:
                 if copy.resolve() != path.resolve():
@@ -1047,7 +1051,7 @@ class RLMM_OT_export_udk(_ExportOptions, bpy.types.Operator, ExportHelper):
             column.use_property_split = False
             column.prop(self, "resize_textures")
             body.prop(self, "max_texture_size")
-        if folder := context.preferences.addons[__package__].preferences.copy_folder:
+        if folder := context.preferences.addons[base_package].preferences.copy_folder:
             layout.label(text=f"Also copied to {folder}", icon='DUPLICATE')
 
     def execute(self, context):
@@ -1082,7 +1086,7 @@ class RLMM_OT_export_again(_ExportOptions, bpy.types.Operator):
         return self.export(context, path)
 
 
-_PRESETS = str(Path(__file__).parent / "assets")                 # Blender looks for a folder "presets" in it
+_PRESETS = str(Path(__file__).parents[1] / "assets")                 # Blender looks for a folder "presets" in it
 
 
 def _draw_menu_item(self, context):

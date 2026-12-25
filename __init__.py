@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """RLMM Toolkit: build Rocket League maps in Blender.
 
-Each feature lives in its own module with register() and unregister(). To add one, import it
+    udk         the file format, without any Blender code
+    export      from the scene to what's in udk
+    kismet      the node editor and its export
+    objects     what's in the scene and its settings
+    ui          panels and icons
+
+What Blender has to know about is in modules with register() and unregister(). To add one, import it
 here and list it in _modules.
 """
-from . import (add_objects, archetypes, export_udk, icons, kismet, kismet_text, materials, object_panels,
-               physical_materials, prefabs, settings, sidebar)
+from .export import scene
+from .kismet import nodes, text
+from .objects import add, archetypes, materials, physical_materials, prefabs, settings
+from .ui import icons, object_panels, sidebar
 
 # icons and settings first, the others use them
-_modules = (icons, settings, materials, physical_materials, add_objects, archetypes, prefabs, export_udk,
-            object_panels, sidebar, kismet, kismet_text)
+_modules = (icons, settings, materials, physical_materials, add, archetypes, prefabs, scene, object_panels, sidebar,
+            nodes, text)
 
 
 def register():

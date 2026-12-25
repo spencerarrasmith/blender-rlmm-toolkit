@@ -14,8 +14,8 @@ import struct
 
 import numpy as np
 
-from .udk_classes import GameMaterial, Material, Reference, Surface, Texture
-from .udk_definitions import (ACTOR, ARCHETYPE, ASSET, BALL_FOLDER, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS,
+from .classes import GameMaterial, Material, Reference, Surface, Texture
+from .definitions import (ACTOR, ARCHETYPE, ASSET, BALL_FOLDER, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS,
                               BOX_SIDES, BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, EDITOR_ONLY, INNER,
                               LIGHTING_CHANNELS, MATERIAL, MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS,
                               PARENT_MATERIALS, PHYSX_DATA_VERSION, RAW_TRIANGLE, SCALAR, STREAMED, TEXTURE, VECTOR,
