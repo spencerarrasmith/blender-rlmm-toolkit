@@ -12,6 +12,7 @@ INNER = 0x0007000100000000
 STREAMED = 0x0007000000000000
 EDITOR_ACTOR = 0x0234000100000000       # not loaded by the game
 EDITOR_INNER = 0x0004000100000000
+EDITOR_ONLY = 0x0034000000000000        # not even loaded by the game
 ASSET = 0x0007000400000000              # public, so it can be used from outside its parent
 ARCHETYPE = ASSET | 0x400               # other objects can be made from it
 MATERIAL = 0x0007000500000000

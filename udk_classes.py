@@ -144,6 +144,7 @@ class Point:
     location: tuple
     rotation: tuple
     moves: bool = False                 # Kismet can move it
+    animated: bool = False              # a Matinee moves it
 
 
 @dataclass
@@ -189,6 +190,7 @@ class Volume:
     channel: str = None                 # a value of ERBCollisionChannel, if it isn't the usual one
     surface: Surface = None
     shape: tuple = None                 # if it isn't a box: (vertices, triangles), along its own axes
+    animated: bool = False              # a Matinee moves it
 
 
 @dataclass
@@ -274,6 +276,23 @@ class KismetNode:
     events: list = field(default_factory=list)          # (name, [KismetNode])
     nodes: list = field(default_factory=list)           # of a sequence: what's in it
     is_matinee: bool = False
+    animation: object = None            # of a Matinee's data: Animation
+
+
+@dataclass
+class AnimationGroup:
+    """What a Matinee moves in the same way."""
+    name: str                           # also of the Matinee's connector for it
+    actors: list                        # anything that can move
+    curves: list                        # [(seconds, value)] for location X, Y, Z in Unreal units, and for the
+                                        # rotation around X, Y, Z in degrees: roll, pitch, yaw
+
+
+@dataclass
+class Animation:
+    length: float                       # in seconds
+    relative: bool                      # to where the actors are when it starts, and along their own axes
+    groups: list = field(default_factory=list)
 
 
 @dataclass

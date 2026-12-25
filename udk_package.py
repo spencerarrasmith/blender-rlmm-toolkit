@@ -16,9 +16,10 @@ import numpy as np
 
 from .udk_classes import GameMaterial, Material, Reference, Surface, Texture
 from .udk_definitions import (ACTOR, ARCHETYPE, ASSET, BALL_FOLDER, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS,
-                              BOX_SIDES, BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, INNER, LIGHTING_CHANNELS, MATERIAL,
-                              MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS, PARENT_MATERIALS, PHYSX_DATA_VERSION,
-                              RAW_TRIANGLE, SCALAR, STREAMED, TEXTURE, VECTOR, VOLUME_FLAGS)
+                              BOX_SIDES, BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, EDITOR_ONLY, INNER,
+                              LIGHTING_CHANNELS, MATERIAL, MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS,
+                              PARENT_MATERIALS, PHYSX_DATA_VERSION, RAW_TRIANGLE, SCALAR, STREAMED, TEXTURE, VECTOR,
+                              VOLUME_FLAGS)
 
 pack = struct.pack
 
@@ -549,6 +550,8 @@ def _points(p, level, points, after):
             node = [p.bool("bPathsChanged", True), p.object("nextNavigationPoint", chain[chain.index(ref) + 1]),
                     p.object("CylinderComponent", cylinder), p.guid("NavGuid")]
             collision = [p.object("CollisionComponent", cylinder)]
+        if point.animated:
+            node.append(p.enum("Physics", "EPhysics", "PHYS_Interpolating"))
         p.fill_actor(ref, [*node, p.vector("Location", point.location), p.rotator("Rotation", point.rotation),
                            p.name_("Tag", kind[1]), *collision])
     return actors, chain[:-1]
@@ -663,7 +666,9 @@ def _volumes(p, level, volumes, first, physical_material):
             surface = [p.object("PhysMaterialOverride", physical_material(volume.surface))] if volume.surface else []
             model = _brush(p, ref, i, component, volume.extent, *channel, *surface, shape=volume.shape)
             p.fill_actor(ref, [
-                *(p.setting(*setting, refer) for setting in volume.settings), p.object("Brush", model),
+                *(p.setting(*setting, refer) for setting in volume.settings),
+                *([p.enum("Physics", "EPhysics", "PHYS_Interpolating")] if volume.animated else []),
+                p.object("Brush", model),
                 p.object("BrushComponent", component), p.vector("Location", volume.location),
                 p.rotator("Rotation", volume.rotation), p.name_("Tag", volume.kind),
                 p.object("CollisionComponent", component)])
@@ -1011,6 +1016,45 @@ def _impulses(p, property_name, impulses, most, y, refs):
     return p.array(property_name, len(data), b"".join(data))
 
 
+def _animation(p, data, animation):
+    """Write what a Matinee plays. Returns the settings of its InterpData that this takes."""
+    point = {"array": {"struct": "InterpCurvePointFloat"}}
+    mode = {"enum": "EInterpCurveMode"}
+    groups = []
+    for i, group in enumerate(animation.groups):
+        owner = p.export(p.class_("Engine", "InterpGroup"), data, f"InterpGroup_{i}", INNER)
+        move = p.export(p.class_("Engine", "InterpTrackMove"), owner, "InterpTrackMove_0", INNER)
+        curves = []
+        for k, curve in enumerate(group.curves):
+            curves.append(p.export(p.class_("Engine", "InterpTrackMoveAxis"), move, f"InterpTrackMoveAxis_{k}", INNER))
+            axis = "XYZ"[k % 3]
+            p.fill_object(curves[-1], [
+                *([p.enum("MoveAxis", "EInterpMoveAxis", f"AXIS_{'Rotation' if k > 2 else 'Translation'}{axis}")]
+                  if k else []),
+                p.setting("LookupTrack", {"struct": "InterpLookupTrack"}, [
+                    ("Points", {"array": {"struct": "InterpLookupPoint"}}, [
+                        [("GroupName", "name", None), ("Time", "float", time)] for time, _ in curve])], None),
+                p.setting("FloatTrack", {"struct": "InterpCurveFloat"}, [("Points", point, [
+                    [("InVal", "float", time), ("OutVal", "float", value), ("ArriveTangent", "float", 0.0),
+                     ("LeaveTangent", "float", 0.0), ("InterpMode", mode, "CIM_Linear")]
+                    for time, value in curve])], None),
+                p.string("TrackTitle", axis)])
+        parts = [[p.string("GroupName", name), p.objects("TrackIndices", indices), p.bool("bIsCollapsed", False)]
+                 for name, indices in (("Translation", (0, 1, 2)), ("Rotation", (3, 4, 5)))]
+        p.fill_object(move, [
+            *([p.enum("MoveFrame", "EInterpTrackMoveFrame", "IMF_RelativeToInitial")] if animation.relative else []),
+            p.objects("SubTracks", curves),
+            p.array("SubTrackGroups", 2, b"".join(b"".join(part) + p.name("None") for part in parts))])
+        p.fill_object(owner, [p.objects("InterpTracks", [move]), p.name_("GroupName", group.name)])
+        groups.append(owner)
+    editor = p.export(p.class_("Engine", "InterpCurveEdSetup"), data, "InterpCurveEdSetup_0", EDITOR_ONLY)
+    p.fill_object(editor)
+    return [p.float("InterpLength", animation.length), p.objects("InterpGroups", groups),
+            p.object("CurveEdSetup", editor),
+            p.object("SelectedFilter", p.default("Engine", "InterpData", "InterpFilter", "FilterAll")),
+            p.float("EdSectionEnd", animation.length)]
+
+
 def _kismet(p, outer, nodes, names, refer, refs):
     """Write the nodes of a sequence, and return their references. `names`: how many of each class it has so far."""
     own = []
@@ -1034,6 +1078,8 @@ def _kismet(p, outer, nodes, names, refer, refs):
                 props.append(p.object(name, part))
             else:
                 props.append(p.setting(name, kind, value, refer))
+        if node.animation:
+            props += _animation(p, ref, node.animation)
         if node.title:
             props.append(p.string("ObjName", node.title))
         if node.inputs:

@@ -17,7 +17,8 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
-from . import archetypes, collision, kismet, materials, physical_materials, textures, udk_classes as udk, udk_package
+from . import (archetypes, collision, kismet, materials, matinee, physical_materials, textures, udk_classes as udk,
+               udk_package)
 from .add_objects import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
                           POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
@@ -81,15 +82,7 @@ def _mirror(v):
 
 def _rotator(forward, up):
     """The (pitch, yaw, roll) whose X axis is `forward` and Z axis is `up`, both in Unreal space."""
-    x = forward.normalized()
-    z = (up - x * up.dot(x)).normalized()
-    y = z.cross(x)
-    flat = math.hypot(x.x, x.y)
-    pitch = math.atan2(x.z, flat)
-    yaw = math.atan2(x.y, x.x) if flat > 1e-6 else 0.0
-    level_y = Vector((-math.sin(yaw), math.cos(yaw), 0.0))      # the Y axis if there were no roll
-    roll = math.atan2(z.dot(level_y), y.dot(level_y))
-    return tuple(round(angle * 65536 / math.tau) for angle in (pitch, yaw, roll))
+    return tuple(round(angle * 65536 / math.tau) for angle in matinee.angles(forward, up))
 
 
 def _identifier(text, taken):
@@ -734,6 +727,7 @@ def scene_to_map(context, name, options=Options()):
     cameras, captures = [], []
     tiles = []                          # (udk.MeshActor, size)
     placed = {}                         # {object: what it is in the map}, for Kismet
+    bodies = {}                         # {object: (its matrix, all that it is in the map)}, for Matinees
     floor_actors = []                   # what cars drive on when a tile is gone
     kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
     spare = set()                       # the ids of points that are only exported if a goal needs them
@@ -883,9 +877,11 @@ def scene_to_map(context, name, options=Options()):
                         mesh, placing[0], placing[1] if straight else (0, 0, 0), floor_scale, hidden=True,
                         channel="RBCC_VehicleBlocker") for mesh in floors]
         if not source:
-            made = [items[count] for items, count in zip(before, counts) if len(items) > count]
+            made = [item for items, count in zip(before, counts) for item in items[count:]]
             made += [points[None, obj.original]] if marker in (POINT_IN_SPACE, PATH_NODE) else []
-            placed.update({obj.original: item for item in made})
+            if made:
+                placed[obj.original] = made[0]
+                bodies[obj.original] = matrix, made
 
     made_points, used = [], {}
     for obj, matrix, source in goal_objects:
@@ -928,7 +924,12 @@ def scene_to_map(context, name, options=Options()):
     if playable and not spawns:
         raise ExportError(f"A map needs a Player Spawn (Add > RLMM Toolkit > Gameplay > Player Spawn){advice}")
     warnings += [*looks.finish(), *pairs.warnings]
-    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components, in_package)
+    animations = {}
+    if "kismet" in components:
+        bodies = {obj: body for obj, body in bodies.items() if obj in placed}
+        animations, matinee_warnings = matinee.animations(context, kismet.tracks(), bodies, scale, _identifier)
+        warnings += matinee_warnings
+    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components, in_package, animations)
     warnings += kismet_warnings
     if playable and "meshes" in components and not any(
             actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):

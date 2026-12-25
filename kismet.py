@@ -18,7 +18,7 @@ import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty, StringProperty)
 
-from . import udk_classes as udk
+from . import matinee, udk_classes as udk
 from .udk_definitions import BALL_FOLDER
 
 _DATA = json.loads((Path(__file__).parent / "assets" / "kismet_nodes.json").read_text("utf-8"))
@@ -645,7 +645,8 @@ def _make_nodes():
                                                                       "trigger. Not all events need one")
         if name == SEQUENCE:
             annotations["sequence"] = PointerProperty(type=bpy.types.NodeTree, poll=_is_kismet)
-        base = {SEQUENCE: _SequenceNode, CUSTOM_BALL: _CustomBallNode}.get(name, KismetNode)
+        base = {SEQUENCE: _SequenceNode, CUSTOM_BALL: _CustomBallNode,
+                "SeqAct_Interp": _MatineeNode}.get(name, KismetNode)
         annotations.update(getattr(base, "properties", {}))
         classes.append(type(PREFIX + name, (base, bpy.types.Node), {
             "bl_idname": PREFIX + name, "bl_label": data["title"],
@@ -715,6 +716,69 @@ class _CustomBallNode(KismetNode):
         layout.use_property_split = True
         layout.use_property_decorate = False
         layout.prop(self, "ball_archetype")
+        super().draw_buttons_ext(context, layout)
+
+
+_track_items = []                       # as above
+
+
+def _list_tracks(self, context):
+    names = matinee.track_names(bpy.context.scene)
+    _track_items[:] = [("NONE", "None", "No animation", 0), *(
+        (f"TRACK_{i}", name, "Objects: " + ", ".join(
+            obj.name for obj, _ in matinee.tracks(bpy.context.scene, name)), i) for i, name in enumerate(names, 1))]
+    if self.track and self.track not in names:
+        _track_items.append(("MISSING", f"{self.track} (missing)", "No object has a track with this name",
+                             len(names) + 1))
+    return _track_items
+
+
+def _get_track(self):
+    names = matinee.track_names(bpy.context.scene)
+    if not self.track:
+        return 0
+    return names.index(self.track) + 1 if self.track in names else len(names) + 1
+
+
+def _set_track(self, i):
+    names = matinee.track_names(bpy.context.scene)
+    if i <= len(names):                                         # otherwise it stays the missing one
+        self.track = names[i - 1] if i else ""
+
+
+class _MatineeNode(KismetNode):
+    """Plays the NLA tracks that have a name. Its connectors for what they move are only made for the export."""
+    properties = {
+        "track": StringProperty(),
+        "nla_track": EnumProperty(name="NLA Track", description="Animation to play. Moves every object with an NLA "
+                                  "track of this name", items=_list_tracks, get=_get_track, set=_set_track),
+        "move_frame": EnumProperty(name="Move Frame", description="What the movement is relative to", items=(
+            ('IMF_World', "World", "Move exactly as in Blender"),
+            ('IMF_RelativeToInitial', "Relative To Initial", "Move from where the object is when this starts")))}
+
+    def init(self, context):
+        super().init(context)
+        self.width = 180
+
+    @property
+    def animation(self):
+        """The key of what it plays in what matinee.animations() returns."""
+        return self.track, self.move_frame == 'IMF_RelativeToInitial'
+
+    def draw_buttons(self, context, layout):
+        super().draw_buttons(context, layout)
+        layout.label(text="NLA Track")
+        layout.prop(self, "nla_track", text="")
+        if self.track and (found := matinee.span(context.scene, self.track)):
+            first, last, count = found
+            layout.label(text=f"{count} object{'s' * (count != 1)}, "
+                              f"{matinee.seconds(context.scene, last - first):.2f} s", icon='TIME')
+
+    def draw_buttons_ext(self, context, layout):
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "nla_track")
+        layout.prop(self, "move_frame")
         super().draw_buttons_ext(context, layout)
 
 
@@ -804,8 +868,9 @@ def _package(cls):
 class _Export:
     """Turns the nodes of trees into udk_classes.KismetNodes."""
 
-    def __init__(self, placed):
+    def __init__(self, placed, animations=None):
         self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
+        self.animations = animations or {}                         # {what _MatineeNode.animation says: Animation}
         self.used = set()                                       # the objects that it refers to
         self.no_ball = set()
 
@@ -903,8 +968,6 @@ class _Export:
                     settings=self.settings(node), is_matinee=_is_a(node.udk_class, "SeqAct_Interp"))
                 if getattr(node, "Originator", None):
                     item.title = node.draw_label()
-                if item.is_matinee:
-                    self.still.add(node.name)
                 self.connectors(node, item, variables)
 
         linked = {}                                             # {input: [output]}
@@ -932,9 +995,36 @@ class _Export:
             item.events = [(socket.name, [made[start.node] for start in sources(socket)]) for socket in events]
 
         for node, item in made.items():
+            if item.is_matinee:
+                below += 300
+                more += self.animate(node, item, below)
             if isinstance(node, _SequenceNode) and node.sequence:
                 self.sequence(item, self.tree(node.sequence), node.sequence.name)
         return [*made.values(), *starts.values(), *more]
+
+    def animate(self, node, item, y):
+        """Give a Matinee its animation. Returns the nodes that this takes."""
+        animation = self.animations.get(node.animation)
+        if not animation or not animation.groups:
+            self.still.add(node.name)
+            return []
+        more, x = [], item.location[0]
+        data = _named(item.variables, "Data")
+        if not data.links or data.links[0].animation:           # none, or another Matinee's
+            more.append(_new_node("InterpData", (x, y)))
+            data.links = more[:]
+        data.links[0].animation = animation
+        for group in animation.groups:
+            connector = next((variable for variable in item.variables if variable.name == group.name), None)
+            if not connector:
+                connector = udk.KismetVariable(group.name, "SeqVar_Object", least=0)
+                item.variables.append(connector)
+            if not connector.links:                             # otherwise something else is to move like this
+                connector.links = [_new_node("SeqVar_Object", (x + 100 * (len(more) + i), y),
+                                             ("ObjValue", {"object": "Object"}, actor))
+                                   for i, actor in enumerate(group.actors)]
+                more += connector.links
+        return more
 
     @staticmethod
     def sequence(item, nodes, name):
@@ -1059,10 +1149,17 @@ def _follow(pairs, y):
     return nodes
 
 
-def to_udk(placed, followers=(), own=True, archetypes=()):
+def tracks():
+    """What all the Matinees play, as matinee.animations() wants it."""
+    return {node.animation for tree in bpy.data.node_groups if tree.bl_idname == TREE for node in tree.nodes
+            if isinstance(node, _MatineeNode) and node.track}
+
+
+def to_udk(placed, followers=(), own=True, archetypes=(), animations=None):
     """All of the file's Kismet as (udk_classes.KismetNodes, warnings). `placed`: {object: what it is in the map}.
     followers: (what moves, where to) of things that should keep up with others. own: whether to include the trees.
     archetypes: objects that stand for one. At least one variable has to refer to each.
+    animations: what matinee.animations() returns.
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
@@ -1071,7 +1168,7 @@ def to_udk(placed, followers=(), own=True, archetypes=()):
     trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes and own]
     nested = {node.sequence for tree in trees for node in tree.nodes if isinstance(node, _SequenceNode)}
     trees = [tree for tree in trees if tree not in nested]
-    export, nodes = _Export(placed), []
+    export, nodes = _Export(placed, animations), []
     for tree in trees:
         inside = export.tree(tree)
         if len(trees) == 1 or tree.name == "Main_Sequence":
@@ -1095,7 +1192,8 @@ def to_udk(placed, followers=(), own=True, archetypes=()):
     if export.no_ball:
         warnings.append("No ball from the Archetypes chosen, left out: " + ", ".join(sorted(export.no_ball)))
     if export.still:
-        warnings.append("Matinees don't have any animation yet: " + ", ".join(sorted(export.still)))
+        warnings.append("Matinees with no NLA track, or one that moves nothing in the map: "
+                         + ", ".join(sorted(export.still)))
     return nodes, warnings
 
 
