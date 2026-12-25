@@ -96,6 +96,13 @@ class MeshActor:
     ball_indicator: bool = True
     kind: str = "StaticMeshActor"       # or another key of MESH_ACTORS
     hidden: bool = False                # in the game
+    # Not for KActors, DynamicMeshActors and Dropshot tiles, which never cast shadows
+    cast_shadow: bool = True            # any at all
+    dynamic_shadow: bool = True
+    static_shadow: bool = True
+    self_shadow_only: bool = False
+    precomputed_shadows: bool = None    # None: as the kind does it by default
+    channels: tuple = None              # names from LIGHTING_CHANNELS, or None as above
     # Dropshot tiles
     team: int = 0
     max_damage: int = 2

@@ -33,6 +33,16 @@ def _color(direction, *default):
                                default=[(value / 255) ** 2.2 for value in default])
 
 
+def _precomputed_shadows(default):
+    return BoolProperty(name="Use Precomputed Shadows", description="Use baked lighting and shadows", default=default)
+
+
+def _mesh_channels(default):
+    return BoolVectorProperty(
+        name="Lighting Channels", description="Only lit by lights sharing these channels",
+        size=len(LIGHTING_CHANNELS), default=[name == default for name in LIGHTING_CHANNELS])
+
+
 def _force_mode(name, when, default):
     return EnumProperty(name=name, description=when, items=[
         (f"ForceMode_{mode}", label, "") for mode, label in (
@@ -288,6 +298,19 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Collision", description="Collision geometry for the KActor", items=COLLISIONS, default='UCX')
     hidden_game: BoolProperty(
         name="Hidden In Game", description="Don't show this in the game", default=False)
+    cast_shadow: BoolProperty(
+        name="Cast Shadow", description="Cast any shadows", default=True)
+    cast_dynamic_shadow: BoolProperty(
+        name="Cast Dynamic Shadow", description="Cast real-time shadows", default=True)
+    cast_static_shadow: BoolProperty(
+        name="Cast Static Shadow", description="Cast baked shadows", default=True)
+    self_shadow_only: BoolProperty(
+        name="Self Shadow Only", description="Only cast shadows on itself", default=False)
+    # The defaults depend on the actor: the first of each two is for StaticMeshActors, the second for those that move
+    static_precomputed_shadows: _precomputed_shadows(True)
+    dynamic_precomputed_shadows: _precomputed_shadows(False)
+    static_channels: _mesh_channels("Static")
+    dynamic_channels: _mesh_channels("Dynamic")
     # Dropshot tiles
     tile_team: IntProperty(
         name="Team Index", description="Team defending this tile", min=0, max=1, default=0)

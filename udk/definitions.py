@@ -24,7 +24,7 @@ MAX_TEXTURE_SIZE = 4096
 PHYSX_DATA_VERSION = 34079889
 BALL_FOLDER = "archetypes.Ball"         # where the package has custom balls
 
-# A light only reaches objects that share a channel with it
+# A light only reaches objects that share a channel with it. Meshes normally have Static, or Dynamic if they move
 LIGHT_CHANNELS = Light.channels         # the ones a light normally has
 LIGHTING_CHANNELS = (*LIGHT_CHANNELS, "Skybox", *(f"Unnamed_{i}" for i in range(1, 7)))
 

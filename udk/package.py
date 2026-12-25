@@ -835,7 +835,14 @@ def _mesh_actors(p, level, actors, materials, physical_material):
             props.append(p.bool("HiddenGame", True))
         if is_kactor or placed.surface:
             props.append(p.object("PhysMaterialOverride", physical_material(placed.surface, is_kactor)))
-        props.append(p.lighting_channels("Static" if is_static else "Dynamic"))
+        if kind in {"StaticMeshActor", "InterpActor", "CarDemoActor_TA"}:
+            props += [p.bool(name, on) for name, on, default in (
+                ("CastShadow", placed.cast_shadow, True), ("bCastDynamicShadow", placed.dynamic_shadow, True),
+                ("bCastStaticShadow", placed.static_shadow, True),
+                ("bSelfShadowOnly", placed.self_shadow_only, False),
+                ("bUsePrecomputedShadows", placed.precomputed_shadows, is_static)) if on not in (default, None)]
+        channels = ["Static" if is_static else "Dynamic"] if placed.channels is None else placed.channels
+        props.append(p.lighting_channels(*channels))
         if is_kactor or kind == "CarDemoActor_TA":                      # as UDK saves them
             props.append(p.enum("TickGroup", "ETickingGroup", "TG_DuringAsyncWork"))
         p.fill_component(component, props, pack("<i", 0))

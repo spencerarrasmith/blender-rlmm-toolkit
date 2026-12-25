@@ -126,10 +126,29 @@ def _draw_shadows(layout, settings):
     column.prop(settings, "mod_shadow_color")
 
 
-def _draw_lighting_channels(layout, settings):
+def _draw_lighting_channels(layout, settings, prop="lighting_channels"):
     column = layout.column(align=True)
     for i, name in enumerate(LIGHTING_CHANNELS):
-        column.prop(settings, "lighting_channels", index=i, text=name)
+        column.prop(settings, prop, index=i, text=name)
+
+
+def _mesh_kind(settings):
+    """Which of the settings that there are two of applies to the mesh."""
+    return "static" if settings.actor_type == 'StaticMeshActor' else "dynamic"
+
+
+def _draw_mesh_shadows(layout, settings):
+    layout.prop(settings, "cast_shadow")
+    column = layout.column()
+    column.active = settings.cast_shadow
+    column.prop(settings, "cast_dynamic_shadow")
+    column.prop(settings, "cast_static_shadow")
+    column.prop(settings, "self_shadow_only")
+    layout.prop(settings, _mesh_kind(settings) + "_precomputed_shadows")
+
+
+def _draw_mesh_lighting_channels(layout, settings):
+    _draw_lighting_channels(layout, settings, _mesh_kind(settings) + "_channels")
 
 
 def _draw_physical_material(layout, settings):
@@ -161,12 +180,13 @@ def _draw_rendering(layout, settings):
 
 
 # (title, draw function) of each section
+_MESH_LIGHTING = [("Shadows", _draw_mesh_shadows), ("Lighting Channels", _draw_mesh_lighting_channels)]
 _MESH_SECTIONS = {
     'StaticMeshActor': [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
-                        ("Rendering", _draw_rendering)],
+                        ("Rendering", _draw_rendering), *_MESH_LIGHTING],
     'InterpActor': [("Physical Material", _draw_interp_physical_material), ("Collisions", _draw_interp_collisions),
-                    ("Rendering", _draw_hidden)],
-    'CarDemoActor_TA': [("Rendering", _draw_hidden)]}
+                    ("Rendering", _draw_hidden), *_MESH_LIGHTING],
+    'CarDemoActor_TA': [("Rendering", _draw_hidden), *_MESH_LIGHTING]}
 _LIGHT_SECTIONS = [("Shadows", _draw_shadows), ("Lighting Channels", _draw_lighting_channels)]
 _MARKER_SECTIONS = {
     PLAYER_SPAWN: [("Player Spawn", _draw_player_spawn)],

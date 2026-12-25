@@ -45,6 +45,7 @@ VOLUMES = {BLOCKING_VOLUME: "BlockingVolume", DYNAMIC_TRIGGER_VOLUME: "DynamicTr
            FORCE_VOLUME: "ForceVolume_TA", GRAVITY_VOLUME: "GravityVolume",
            POST_PROCESS_VOLUME: "PostProcessVolume", TRIGGER_VOLUME: "TriggerVolume"}
 CAR_FLOOR_SCALE = 1.0625        # the floor for cars is a bit larger than the tile, to leave no gaps
+MOVING_ACTORS = {'InterpActor', 'CarDemoActor_TA'}      # any other mesh is a StaticMeshActor
 LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLight"}
 # What can be left out of an export: its name in code, label, icon, and what's in it
 COMPONENTS = [
@@ -569,16 +570,27 @@ def _surface(material, taken):
         material.ak_switch_value.strip() if material.ak_switch_value.isascii() else "", round(material.friction, 6))
 
 
+def _mesh_lighting(settings):
+    """What udk.MeshActor calls the settings for shadows and lighting channels."""
+    static = settings.actor_type not in MOVING_ACTORS
+    channels = settings.static_channels if static else settings.dynamic_channels
+    return {"cast_shadow": settings.cast_shadow, "dynamic_shadow": settings.cast_dynamic_shadow,
+            "static_shadow": settings.cast_static_shadow, "self_shadow_only": settings.self_shadow_only,
+            "precomputed_shadows": settings.static_precomputed_shadows if static
+            else settings.dynamic_precomputed_shadows,
+            "channels": tuple(name for name, on in zip(LIGHTING_CHANNELS, channels) if on)}
+
+
 def _mesh_actor(marker, settings, surface):
     """What udk.MeshActor calls the object's settings."""
     if marker == DROPSHOT_TILE:
         return {"kind": "BreakOutActor_Platform_TA", "team": settings.tile_team,
                 "max_damage": settings.tile_max_damage}
-    if settings.actor_type in {'InterpActor', 'CarDemoActor_TA'}:
-        return {"kind": settings.actor_type, "hidden": settings.hidden_game}
+    if settings.actor_type in MOVING_ACTORS:
+        return {"kind": settings.actor_type, "hidden": settings.hidden_game, **_mesh_lighting(settings)}
     return {"surface": surface, "channel": settings.rb_channel,
             "block_rigid_body": settings.block_rigid_body, "disable_all_rigid_body": settings.disable_all_rigid_body,
-            "ball_indicator": settings.show_ball_indicator}
+            "ball_indicator": settings.show_ball_indicator, **_mesh_lighting(settings)}
 
 
 def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
@@ -594,9 +606,12 @@ def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
         if key not in shared:                                   # with the whole mesh, so that its id stays taken
             shared[key] = _part(mesh, chosen, _identifier(f"{mesh.name}_Dynamic", taken)), mesh
         mesh = shared[key][0]
-    look = looks.of(obj, sections)
+    look, settings = looks.of(obj, sections), obj.original.rlmm
+    # The same lights should reach it, but what's Static there is Dynamic here
+    channels = {"Dynamic" if name == "Static" else name for name in _mesh_lighting(settings)["channels"]}
     return [udk.MeshActor(mesh, *placing, materials=[look[i] for i in chosen], kind="DynamicMeshActor_TA",
-                          ball_indicator=obj.original.rlmm.show_ball_indicator)]
+                          ball_indicator=settings.show_ball_indicator,
+                          channels=tuple(name for name in LIGHTING_CHANNELS if name in channels))]
 
 
 def _finish_tiles(tiles, scale, taken):
