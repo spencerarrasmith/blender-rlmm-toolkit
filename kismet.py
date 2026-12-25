@@ -14,6 +14,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import blf
 import bpy
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty, StringProperty)
@@ -134,13 +135,18 @@ def _refers_to_actor(cls):
     return cls == "Object" or cls in _DATA["actors"]
 
 
+def _readable(name):
+    """A setting's name as the editor shows it: without the b that marks UDK's on/off settings."""
+    return re.sub(r"^b(?=[A-Z])", "", name)
+
+
 def _is_kismet(_, tree):
     return tree.bl_idname == TREE
 
 
 def _properties(name, kind, default=None, update=None):
     """The Blender properties for a setting: {name: property}"""
-    options = {"name": name, "update": update}
+    options = {"name": _readable(name), "update": update}
     if kind == "bool":
         return {name: BoolProperty(default=bool(default), **options)}
     if kind == "int":
@@ -161,9 +167,9 @@ def _properties(name, kind, default=None, update=None):
         values = _DATA["enums"][kind["enum"]]
         return {name: EnumProperty(items=[(v, v, "") for v in values], default=default or values[0], **options)}
     if "struct" in kind:
-        return {name: PointerProperty(type=_struct(kind["struct"]), name=name)}
+        return {name: PointerProperty(type=_struct(kind["struct"]), name=_readable(name))}
     if "array" in kind:
-        return {name: CollectionProperty(type=_item(kind["array"]), name=name)}
+        return {name: CollectionProperty(type=_item(kind["array"]), name=_readable(name))}
     if kind.get("class") == ANY:
         items = [(ANY, "None", ""), *((cls, NODES[cls]["title"], cls) for cls in sorted(NODES)
                                       if NODES[cls]["kind"] == "Variable" and cls not in DISABLED)]
@@ -229,7 +235,7 @@ def _set_fields(group, struct, values):
 
 def _draw_setting(layout, owner, name, kind, path, text=None):
     """`path`: how to get to it from the node, for the buttons of lists."""
-    text = name if text is None else text
+    text = _readable(name) if text is None else text
     if isinstance(kind, dict) and "array" in kind:
         fixed = "size" in kind
         row = layout.row()
@@ -344,7 +350,7 @@ class RLMM_KismetVariable(_Socket, bpy.types.NodeSocket):
     exposed: BoolProperty()                     # added by the user
 
     def draw(self, context, layout, node, text):
-        layout.label(text=text)
+        layout.label(text=_readable(text) if self.exposed else text)
 
     def draw_color(self, context, node):
         expected = getattr(node, "ExpectedType", self.expected)         # some stand for another variable
@@ -486,7 +492,7 @@ class KismetNode:
         if not self.bSuppressAutoComment:
             for name, _, _, _, *comment in self.data["settings"]:
                 if comment:
-                    layout.label(text=f"{name}: {_shown(self, name)}")
+                    layout.label(text=f"{_readable(name)}: {_shown(self, name)}")
         if self.data["kind"] == "Variable":
             layout.context_pointer_set("kismet_node", self)
             shown = [(name, kind) for name, group, kind, *_ in self.data["settings"]
@@ -1262,7 +1268,7 @@ class RLMM_MT_kismet_expose(bpy.types.Menu):
     def draw(self, context):
         node = _NodeOperator.node(context)
         for name, _ in exposable(node) if node else ():
-            self.layout.operator(RLMM_OT_kismet_expose.bl_idname, text=name).setting = name
+            self.layout.operator(RLMM_OT_kismet_expose.bl_idname, text=_readable(name)).setting = name
 
 
 # ------------------------------------------------------------------ menus
@@ -1332,6 +1338,29 @@ def _draw_add_menu(self, context):
     button.type, button.use_transform = "NodeFrame", True
 
 
+def _draw_above():
+    """Text above the nodes that only run on clients, as in UDK."""
+    context = bpy.context
+    tree = context.space_data.edit_tree if shows_kismet(context) else None
+    if not tree:
+        return
+    to_region, ui_scale = context.region.view2d.view_to_region, context.preferences.system.ui_scale
+    zoom = (to_region(1000, 0, clip=False)[0] - to_region(0, 0, clip=False)[0]) / 1000
+    size = 11 * ui_scale * zoom
+    if size < 4:                                                # nobody could read it
+        return
+    blf.size(0, size)
+    blf.color(0, 1.0, 0.85, 0.3, 1.0)
+    for node in tree.nodes:
+        if getattr(node, "bClientSideOnly", False):
+            x, y = to_region(*(node.location_absolute * ui_scale), clip=False)
+            if node.hide:                                       # collapsed nodes grow upwards with their connectors
+                most = max(sum(not socket.hide for socket in sockets) for sockets in (node.inputs, node.outputs))
+                y += (5 + 5 * max(most - 4, 0)) * ui_scale * zoom
+            blf.position(0, x, y + size / 2, 0)
+            blf.draw(0, "Client Side Only")
+
+
 def _draw_context_menu(self, context):
     if shows_kismet(context) and _NodeOperator.node(context):
         self.layout.separator()
@@ -1343,14 +1372,17 @@ def _draw_context_menu(self, context):
 _node_classes = _make_nodes()
 IN_EDITOR = {cls.udk_class for cls in _node_classes}
 _menus = _make_menus()
+_drawing = None                         # the handle of _draw_above
 _classes = (*_groups, RLMM_KismetImpulse, RLMM_KismetVariable, RLMM_KismetEvent, RLMM_KismetTree, *_node_classes,
             RLMM_OT_kismet_list, RLMM_OT_kismet_open, RLMM_OT_kismet_expose, RLMM_OT_kismet_unexpose,
             RLMM_MT_kismet_expose, *_menus)
 
 
 def register():
+    global _drawing
     for cls in _classes:
         bpy.utils.register_class(cls)
+    _drawing = bpy.types.SpaceNodeEditor.draw_handler_add(_draw_above, (), 'WINDOW', 'POST_PIXEL')
     bpy.types.NODE_MT_add.append(_draw_add_menu)
     bpy.types.NODE_MT_context_menu.append(_draw_context_menu)
     bpy.app.handlers.save_pre.append(_keep_trees)
@@ -1359,6 +1391,7 @@ def register():
 
 
 def unregister():
+    bpy.types.SpaceNodeEditor.draw_handler_remove(_drawing, 'WINDOW')
     bpy.app.handlers.load_post.remove(_upgrade)
     bpy.app.handlers.save_pre.remove(_keep_trees)
     for timer in (tidy, _upgrade):
