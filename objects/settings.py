@@ -143,16 +143,28 @@ def _changed(self, context):
     context.preferences.is_dirty = True                         # or Blender may not save it
 
 
+def _changed_view(self, context):
+    _changed(self, context)
+    for window in context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+
+
 class RLMM_Preferences(bpy.types.AddonPreferences):
-    """The same for all files, because it's about the computer and not the map."""
+    """The same for all files, because it's about the computer or Blender's window and not the map."""
     bl_idname = base_package
 
     copy_folder: StringProperty(
         name="Also Copy To", description="A second folder to export a copy to",
         subtype='DIR_PATH', update=_changed)
+    team_sides: BoolProperty(
+        name="Team Sides", description="Tint the background blue and orange along Y", default=True,
+        update=_changed_view)
 
     def draw(self, context):
         self.layout.prop(self, "copy_folder")
+        self.layout.prop(self, "team_sides")
 
 
 class RLMM_SceneSettings(bpy.types.PropertyGroup):

@@ -13,11 +13,11 @@ here and list it in _modules.
 from .export import scene
 from .kismet import nodes, text
 from .objects import add, archetypes, convert, materials, physical_materials, prefabs, settings
-from .ui import icons, object_panels, sidebar, tile_neighbors, workspaces
+from .ui import icons, object_panels, sidebar, team_sides, tile_neighbors, workspaces
 
 # icons and settings first, the others use them
-_modules = (icons, settings, materials, physical_materials, add, convert, archetypes, prefabs, scene, tile_neighbors,
-            object_panels, sidebar, nodes, text, workspaces)
+_modules = (icons, settings, materials, physical_materials, add, convert, archetypes, prefabs, scene, team_sides,
+            tile_neighbors, object_panels, sidebar, nodes, text, workspaces)
 
 
 def register():

@@ -15,6 +15,15 @@ class _SidebarPanel:
     bl_category = "RLMM Toolkit"        # the tab's name; panels that share it share the tab
 
 
+class RLMM_PT_overlays(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Overlays"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.active = context.space_data.overlay.show_overlays
+        layout.prop(context.preferences.addons[base_package].preferences, "team_sides")
+
+
 class RLMM_PT_map_info(_SidebarPanel, bpy.types.Panel):
     bl_label = "Map Info"
 
@@ -174,8 +183,8 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
-            RLMM_UL_archetypes, RLMM_PT_map_info, RLMM_PT_world, RLMM_PT_rendering, RLMM_PT_streamed_levels,
-            RLMM_PT_archetypes, RLMM_PT_prefabs, RLMM_PT_export)
+            RLMM_UL_archetypes, RLMM_PT_overlays, RLMM_PT_map_info, RLMM_PT_world, RLMM_PT_rendering,
+            RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_prefabs, RLMM_PT_export)
 
 
 def register():

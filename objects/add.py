@@ -282,7 +282,6 @@ class RLMM_OT_add_boost_pad(_AddMarker, bpy.types.Operator):
     bl_idname = "rlmm.add_boost_pad"
     bl_label = "Boost Pad"
     marker_type = BOOST_PAD
-    wireframe = False
 
 
 class RLMM_OT_add_boost_pill(_AddMarker, bpy.types.Operator):
@@ -290,7 +289,6 @@ class RLMM_OT_add_boost_pill(_AddMarker, bpy.types.Operator):
     bl_idname = "rlmm.add_boost_pill"
     bl_label = "Boost Pill"
     marker_type = BOOST_PILL
-    wireframe = False
 
 
 class RLMM_OT_add_swag_light(_AddMarker, bpy.types.Operator):
