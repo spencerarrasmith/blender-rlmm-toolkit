@@ -570,14 +570,20 @@ def _surface(material, taken):
         material.ak_switch_value.strip() if material.ak_switch_value.isascii() else "", round(material.friction, 6))
 
 
+def lighting_names(settings):
+    """The settings with a default of their own for each kind of mesh: Cast Shadow, precomputed shadows and channels."""
+    if tiles.is_tile(settings.id_data):
+        return "tile_cast_shadow", "tile_precomputed_shadows", "tile_channels"
+    kind = "dynamic" if settings.actor_type in MOVING_ACTORS else "static"
+    return "cast_shadow", f"{kind}_precomputed_shadows", f"{kind}_channels"
+
+
 def _mesh_lighting(settings):
     """What udk.MeshActor calls the settings for shadows and lighting channels."""
-    static = settings.actor_type not in MOVING_ACTORS
-    channels = settings.static_channels if static else settings.dynamic_channels
-    return {"cast_shadow": settings.cast_shadow, "dynamic_shadow": settings.cast_dynamic_shadow,
+    cast_shadow, precomputed, channels = (getattr(settings, name) for name in lighting_names(settings))
+    return {"cast_shadow": cast_shadow, "dynamic_shadow": settings.cast_dynamic_shadow,
             "static_shadow": settings.cast_static_shadow, "self_shadow_only": settings.self_shadow_only,
-            "precomputed_shadows": settings.static_precomputed_shadows if static
-            else settings.dynamic_precomputed_shadows,
+            "precomputed_shadows": precomputed,
             "channels": tuple(name for name, on in zip(LIGHTING_CHANNELS, channels) if on)}
 
 
@@ -585,7 +591,8 @@ def _mesh_actor(marker, settings, surface):
     """What udk.MeshActor calls the object's settings."""
     if marker == DROPSHOT_TILE:
         return {"kind": "BreakOutActor_Platform_TA", "team": settings.tile_team,
-                "max_damage": settings.tile_max_damage}
+                "max_damage": settings.tile_max_damage, "ball_indicator": settings.show_ball_indicator,
+                **_mesh_lighting(settings)}
     if settings.actor_type in MOVING_ACTORS:
         return {"kind": settings.actor_type, "hidden": settings.hidden_game, **_mesh_lighting(settings)}
     return {"surface": surface, "channel": settings.rb_channel,

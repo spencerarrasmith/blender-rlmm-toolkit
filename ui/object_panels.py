@@ -3,7 +3,7 @@
 import bpy
 
 from ..export.collision import MESH_TYPES, PREFIX, has_shapes
-from ..export.scene import LIGHT_KINDS
+from ..export.scene import LIGHT_KINDS, lighting_names
 from ..objects import physical_materials
 from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
                            FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
@@ -133,23 +133,19 @@ def _draw_lighting_channels(layout, settings, prop="lighting_channels"):
         column.prop(settings, prop, index=i, text=name)
 
 
-def _mesh_kind(settings):
-    """Which of the settings that there are two of applies to the mesh."""
-    return "static" if settings.actor_type == 'StaticMeshActor' else "dynamic"
-
-
 def _draw_mesh_shadows(layout, settings):
-    layout.prop(settings, "cast_shadow")
+    cast_shadow, precomputed, _ = lighting_names(settings)
+    layout.prop(settings, cast_shadow)
     column = layout.column()
-    column.active = settings.cast_shadow
+    column.active = getattr(settings, cast_shadow)
     column.prop(settings, "cast_dynamic_shadow")
     column.prop(settings, "cast_static_shadow")
     column.prop(settings, "self_shadow_only")
-    layout.prop(settings, _mesh_kind(settings) + "_precomputed_shadows")
+    layout.prop(settings, precomputed)
 
 
 def _draw_mesh_lighting_channels(layout, settings):
-    _draw_lighting_channels(layout, settings, _mesh_kind(settings) + "_channels")
+    _draw_lighting_channels(layout, settings, lighting_names(settings)[2])
 
 
 def _draw_physical_material(layout, settings):
@@ -202,7 +198,8 @@ _MARKER_SECTIONS = {
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
     GRAVITY_VOLUME: [("Gravity Volume", _draw_gravity_volume)],
     POST_PROCESS_VOLUME: [("Post Process Volume", _draw_post_process_volume)],
-    DROPSHOT_TILE: [("Actor", _draw_actor), ("Dropshot Tile", _draw_dropshot_tile)]}
+    DROPSHOT_TILE: [("Actor", _draw_actor), ("Dropshot Tile", _draw_dropshot_tile), ("Rendering", _draw_rendering),
+                    *_MESH_LIGHTING]}
 
 
 def _sections(obj):

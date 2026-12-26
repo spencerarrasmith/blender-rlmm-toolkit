@@ -348,11 +348,15 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Cast Static Shadow", description="Cast baked shadows", default=True)
     self_shadow_only: BoolProperty(
         name="Self Shadow Only", description="Only cast shadows on itself", default=False)
-    # The defaults depend on the actor: the first of each two is for StaticMeshActors, the second for those that move
+    # The defaults depend on the actor: StaticMeshActors, those that move, and tiles, which are as in Dropshot
     static_precomputed_shadows: _precomputed_shadows(True)
     dynamic_precomputed_shadows: _precomputed_shadows(False)
+    tile_precomputed_shadows: _precomputed_shadows(True)
     static_channels: _mesh_channels("Static")
     dynamic_channels: _mesh_channels("Dynamic")
+    tile_channels: _mesh_channels("Dynamic")
+    tile_cast_shadow: BoolProperty(
+        name="Cast Shadow", description="Cast any shadows", default=False)
     # Dropshot tiles
     tile_team: IntProperty(
         name="Team Index", description="Team defending this tile", min=0, max=1, default=0)

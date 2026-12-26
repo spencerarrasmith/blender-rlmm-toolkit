@@ -10,7 +10,8 @@ from gpu_extras.batch import batch_for_shader
 
 from ..objects import tiles
 
-_LINE_WIDTH = 2.0
+_LINE_WIDTH = 1.0
+_LINE_COLOR = (0.0, 0.12, 0.75, 1.0)            # dark blue
 _DASHES = 9                 # on each dashed line
 
 _drawing = None
@@ -82,8 +83,7 @@ def _draw():
     shader.bind()
     shader.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
     shader.uniform_float("lineWidth", _LINE_WIDTH * context.preferences.system.ui_scale)
-    # The color of Blender's lines for constraints
-    shader.uniform_float("color", (*context.preferences.themes[0].user_interface.axis_z, 1.0))
+    shader.uniform_float("color", _LINE_COLOR)
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE')                    # they'd be level with the tiles
     batch_for_shader(shader, 'LINES', {"pos": points}).draw(shader)

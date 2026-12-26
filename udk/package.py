@@ -823,11 +823,16 @@ def _mesh_actors(p, level, actors, materials, physical_material):
                 "RBCollideWithChannels", "RBCollisionChannelContainer", [p.bool(name, on) for name, on in (
                     ("Default", False), ("Vehicle", True), ("GameplayPhysics", False),
                     ("EffectPhysics", False), ("Ball", True), ("BlockingVolume", False))])]
-        if is_tile:
-            props.append(p.bool("bUsePrecomputedShadows", True))
+        if is_tile:                                                     # as UDK saves them
+            props.append(p.bool("bUsePrecomputedShadows", placed.precomputed_shadows))
+            props += [p.bool("bAcceptsDynamicDecals", False)] if not placed.ball_indicator else []
+            props += [p.bool("bSelfShadowOnly", True)] if placed.self_shadow_only else []
         if is_kactor or is_tile:
-            props += [p.bool(name, False) for name in (
-                "BlockZeroExtent", "CastShadow", "bCastDynamicShadow", "bCastStaticShadow")]
+            shadows = placed.cast_shadow and is_tile
+            props += [p.bool(name, on) for name, on in (
+                ("BlockZeroExtent", False), ("CastShadow", shadows),
+                ("bCastDynamicShadow", shadows and placed.dynamic_shadow),
+                ("bCastStaticShadow", shadows and placed.static_shadow))]
         channel = "RBCC_Vehicle" if is_kactor else "RBCC_BallBlocker" if is_tile else placed.channel
         if channel != "RBCC_Default":
             props.append(p.enum("RBChannel", "ERBCollisionChannel", channel))
