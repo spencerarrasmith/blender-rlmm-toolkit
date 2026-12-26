@@ -19,7 +19,7 @@ from mathutils import Matrix, Vector
 
 from .. import __package__ as base_package
 from ..kismet import export as kismet
-from ..objects import archetypes, materials, physical_materials
+from ..objects import archetypes, materials, physical_materials, tiles
 from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
                            DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
                            POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME,
@@ -614,18 +614,43 @@ def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
                           channels=tuple(name for name in LIGHTING_CHANNELS if name in channels))]
 
 
-def _finish_tiles(tiles, scale, taken):
-    """Tell Dropshot tiles about each other: those of the same team one tile away. tiles: (udk.MeshActor, size)"""
-    if not tiles:
-        return
-    pieces = _tile_pieces(scale, taken)
-    places = np.array([tile.location for tile, _ in tiles])
-    sizes, teams = np.array([size for _, size in tiles]), np.array([tile.team for tile, _ in tiles])
-    for i, (tile, size) in enumerate(tiles):
-        reach = 1.05 * DROPSHOT_TILE_WIDTH * scale * np.maximum(sizes, size)
-        near = (np.linalg.norm(places - places[i], axis=1) < reach) & (teams == tile.team)
-        near[i] = False
-        tile.pieces, tile.neighbors = pieces, [tiles[k][0] for k in np.flatnonzero(near)]
+def _is_standard_tile(mesh, outline):
+    """Whether a tile's mesh is flat and shaped like Dropshot's own. outline: the first of _tile_pieces()"""
+    points, corners = np.asarray(mesh.positions), np.asarray(outline.positions)
+    limit = 0.01 * np.abs(corners).max()
+    return bool((np.abs(points).max(axis=0) <= np.abs(corners).max(axis=0) + limit).all()) and all(
+        np.linalg.norm(points - corner, axis=1).min() < limit for corner in corners)
+
+
+def _finish_tiles(made, scale, taken):
+    """Give Dropshot tiles their pieces and neighbors. made: (udk.MeshActor, size, object, what it's an instance of)
+
+    Returns warnings."""
+    if not made:
+        return []
+    (standard, empty), warnings = _tile_pieces(scale, taken), []
+    solids = {}                         # {id of a tile's mesh: what the ball collides with}
+    arrays = (np.array([actor.location for actor, *_ in made]), np.array([size for _, size, *_ in made]),
+              np.array([actor.team for actor, *_ in made]))
+    actors = {}
+    for actor, _, obj, source in made:
+        actors.setdefault((source, obj), []).append(actor)
+    for i, (actor, _, obj, source) in enumerate(made):
+        mesh = actor.mesh
+        if id(mesh) not in solids:
+            solids[id(mesh)] = standard if _is_standard_tile(mesh, standard) else replace(
+                mesh, name=_identifier(f"{mesh.name}_Collision", taken), hulls=[], solid=True)
+        actor.pieces = solids[id(mesh)], empty
+        if obj.rlmm.tile_neighbor_mode == 'AUTO':
+            actor.neighbors = [made[k][0] for k in tiles.near(i, *arrays, DROPSHOT_TILE_WIDTH * scale)]
+            continue
+        # In an instance, preferably the tiles next to it in there
+        chosen = [actors.get((source, item.object)) or actors.get((None, item.object))
+                  for item in obj.rlmm.tile_neighbors]
+        actor.neighbors = [other for others in chosen if others for other in others]
+        if missing := sum(not others for others in chosen):
+            warnings.append(f"{obj.name}: {missing} of its {len(chosen)} neighbors aren't in the map")
+    return warnings
 
 
 # ------------------------------------------------------------------ streamed levels
@@ -744,7 +769,7 @@ def scene_to_map(context, name, options=Options()):
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
     cameras, captures = [], []
-    tiles = []                          # (udk.MeshActor, size)
+    tiles_made = []                     # (udk.MeshActor, size, object, what it's an instance of)
     placed = {}                         # {object: what it is in the map}, for Kismet
     bodies = {}                         # {object: (its matrix, all that it is in the map)}, for Matinees
     floor_actors = []                   # what cars drive on when a tile is gone
@@ -803,6 +828,8 @@ def scene_to_map(context, name, options=Options()):
                 warnings.append(f"{obj.name}: can't be slanted, exported straight")
             if marker == GOAL:
                 goal_objects.append((obj.original, matrix, source))         # until all points are known
+                if not _is_box(obj):
+                    warnings.append(f"{obj.name}: goals are always boxes, exported as the box around it")
             elif marker in VOLUMES:
                 volumes.append(_volume(obj, marker, matrix, scale, surface))
                 if not collision.is_convex(*collision.geometry(obj.data)):
@@ -884,7 +911,7 @@ def scene_to_map(context, name, options=Options()):
                 kactors += [(udk.MeshActor(actor.mesh, *placing, kind="KActor", hidden=True,
                                            surface=surface), actor) for actor in made]
             if marker == DROPSHOT_TILE:
-                tiles += [(actor, max(size)) for actor in made]
+                tiles_made += [(actor, max(size), obj.original, source) for actor in made]
                 if settings.tile_car_collision:
                     # Its own copy, because the tile's is only as solid as its convex shape
                     floors = shared.setdefault((key if straight else obj.name, "floor"), [
@@ -927,7 +954,7 @@ def scene_to_map(context, name, options=Options()):
         placed.update(in_package)
         warnings += archetype_warnings
 
-    _finish_tiles(tiles, scale, taken)
+    warnings += _finish_tiles(tiles_made, scale, taken)
     for volume in volumes:
         for i, (name, kind, value) in enumerate(volume.settings):
             if isinstance(value, bpy.types.Object):

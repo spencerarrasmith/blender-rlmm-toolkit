@@ -12,7 +12,7 @@ from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, Enu
 
 from .. import __package__ as base_package
 from ..udk.definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
-from . import archetypes
+from . import archetypes, tiles
 from .add import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
 from .physical_materials import is_physical_material
 
@@ -179,6 +179,29 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
     last_export: StringProperty(options={'HIDDEN'})             # JSON: its path and options, for exporting again
 
 
+def _is_other_tile(self, obj):
+    return tiles.is_tile(obj) and obj != self.id_data
+
+
+def _tile_neighbor_mode_changed(self, context):
+    """Manual starts with the automatic neighbors."""
+    if self.tile_neighbor_mode == 'MANUAL' and not self.tile_neighbors:
+        for obj in tiles.Neighbors(context.view_layer).automatic(self.id_data):
+            self.tile_neighbors.add().object = obj
+
+
+def _tile_neighbor_picked(self, context):
+    """Moves it to the list, which leaves the field empty for the next one."""
+    if picked := self.tile_neighbor_to_add:
+        if all(item.object != picked for item in self.tile_neighbors):
+            self.tile_neighbors.add().object = picked
+        self.tile_neighbor_to_add = None
+
+
+class RLMM_TileNeighbor(bpy.types.PropertyGroup):
+    object: PointerProperty(type=bpy.types.Object)
+
+
 class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     # Player spawns
     team_index: IntProperty(
@@ -318,6 +341,14 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Max Damage", description="Number of hits to break tile", min=1, default=2)
     tile_car_collision: BoolProperty(
         name="Car Collision", description="Block cars after tile breaks", default=True)
+    tile_neighbor_mode: EnumProperty(
+        name="Neighbors", description="Tiles damaged along with this one",
+        items=(('AUTO', "Auto", "Adjacent tiles of the same team"), ('MANUAL', "Manual", "Chosen tiles")),
+        update=_tile_neighbor_mode_changed)
+    tile_neighbors: CollectionProperty(type=RLMM_TileNeighbor)
+    tile_neighbor_to_add: PointerProperty(
+        name="Add", description="Pick a tile to add",
+        type=bpy.types.Object, poll=_is_other_tile, update=_tile_neighbor_picked)
     # Volumes. Numbers are as UDK shows them
     blocking_channel: EnumProperty(
         name="RBChannel", description="What this collides with",
@@ -374,8 +405,8 @@ class RLMM_ImageSettings(bpy.types.PropertyGroup):
         default=False)
 
 
-_classes = (RLMM_Preferences, RLMM_StreamedLevel, RLMM_Archetype, RLMM_SceneSettings, RLMM_ObjectSettings,
-            RLMM_MaterialSettings, RLMM_ImageSettings)
+_classes = (RLMM_Preferences, RLMM_StreamedLevel, RLMM_Archetype, RLMM_SceneSettings, RLMM_TileNeighbor,
+            RLMM_ObjectSettings, RLMM_MaterialSettings, RLMM_ImageSettings)
 
 
 def register():

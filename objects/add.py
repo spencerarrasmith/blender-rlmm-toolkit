@@ -185,23 +185,20 @@ def _tile_mesh():
     return mesh
 
 
-def _attach_to_front(point, goal):
-    """Make the point follow the goal, in the middle of its front, without taking on its size."""
+def add_goal_point(goal):
+    """Give a goal the Point In Space that it needs. It starts at the goal's origin and follows it, but not its size."""
+    point = bpy.data.objects.new("Point In Space", _point_mesh())
+    mark(point, POINT_IN_SPACE, True)
     constraint = point.constraints.new('CHILD_OF')
     constraint.target = goal
     constraint.use_scale_x = constraint.use_scale_y = constraint.use_scale_z = False
     constraint.set_inverse_pending = False      # or Blender cancels out where the goal is right now
-    # Without the scale, the point would also keep its distance when the goal gets bigger. This is in the
-    # delta location, so the normal one is still free to move the point.
-    driver = point.driver_add("delta_location", 1).driver
-    variable = driver.variables.new()
-    variable.name, variable.type = "size", 'TRANSFORMS'
-    target = variable.targets[0]
-    target.id, target.transform_type, target.transform_space = goal, 'SCALE_Y', 'WORLD_SPACE'
-    driver.expression = "-size"
+    for collection in goal.users_collection:
+        collection.objects.link(point)
+    goal.rlmm.goal_orientation = goal.rlmm.goal_direction = point
 
 
-def _mark(obj, marker_type, wireframe):
+def mark(obj, marker_type, wireframe):
     obj[TYPE_KEY] = marker_type
     if wireframe:
         obj.display_type = 'WIRE'
@@ -213,6 +210,7 @@ class _AddMarker(AddObjectHelper):
     """Adds a stand-in for something the exporter turns into a game object."""
     bl_options = {'REGISTER', 'UNDO'}
     marker_type = ""
+    actor_type = ""
     wireframe = True
 
     @classmethod
@@ -224,7 +222,7 @@ class _AddMarker(AddObjectHelper):
 
     def execute(self, context):
         obj = object_data_add(context, self.mesh(), operator=self, name=self.bl_label)
-        _mark(obj, self.marker_type, self.wireframe)
+        mark(obj, self.marker_type, self.wireframe)
         self.finish(obj)
         return {'FINISHED'}
 
@@ -256,12 +254,7 @@ class RLMM_OT_add_goal(_AddMarker, bpy.types.Operator):
         return _box_mesh()
 
     def finish(self, obj):
-        point = bpy.data.objects.new("Point In Space", _point_mesh())
-        _mark(point, POINT_IN_SPACE, True)
-        _attach_to_front(point, obj)
-        for collection in obj.users_collection:
-            collection.objects.link(point)
-        obj.rlmm.goal_orientation = obj.rlmm.goal_direction = point
+        add_goal_point(obj)
 
 
 class RLMM_OT_add_point_in_space(_AddMarker, bpy.types.Operator):
@@ -405,7 +398,6 @@ class RLMM_OT_add_dropshot_tile(_AddMarker, bpy.types.Operator):
 
 class _AddActor(_AddMarker):
     """Adds a cube of its own, to be edited or replaced, that's exported as another kind of actor."""
-    actor_type = ""
 
     def execute(self, context):
         mesh = bpy.data.meshes.new(self.bl_label)
@@ -437,19 +429,22 @@ def _menu(name, label, *entries):
     return type(name, (bpy.types.Menu,), {"bl_idname": name, "bl_label": label, "draw": draw})
 
 
+# (operator, icon). These are also in the Convert menu, see convert.py
+VOLUMES = ((RLMM_OT_add_goal, 'CUBE'), (RLMM_OT_add_blocking_volume, 'MOD_SOLIDIFY'),
+           (RLMM_OT_add_dynamic_trigger_volume, 'ANIM'), (RLMM_OT_add_force_volume, 'FORCE_WIND'),
+           (RLMM_OT_add_gravity_volume, 'FORCE_FORCE'), (RLMM_OT_add_post_process_volume, 'SHADERFX'),
+           (RLMM_OT_add_trigger_volume, 'MOD_WIREFRAME'))
+ACTORS = ((RLMM_OT_add_car_demo_actor, 'AUTO'), (RLMM_OT_add_interp_actor, 'ANIM'),
+          (RLMM_OT_add_dropshot_tile, 'MESH_CIRCLE'))
 _submenus = [
     (_menu("RLMM_MT_add_gameplay", "Gameplay", (RLMM_OT_add_player_spawn, 'USER'), (RLMM_OT_add_pylon, 'EMPTY_AXIS'),
            (RLMM_OT_add_boost_pad, 'MESH_CYLINDER'), (RLMM_OT_add_boost_pill, 'MESH_CAPSULE')), 'USER'),
     (_menu("RLMM_MT_add_logic", "Logic", (RLMM_OT_add_point_in_space, 'EMPTY_SINGLE_ARROW'),
            (RLMM_OT_add_path_node, 'DECORATE_KEYFRAME')), 'NODETREE'),
-    (_menu("RLMM_MT_add_volume", "Volume", (RLMM_OT_add_goal, 'CUBE'), (RLMM_OT_add_blocking_volume, 'MOD_SOLIDIFY'),
-           (RLMM_OT_add_dynamic_trigger_volume, 'ANIM'), (RLMM_OT_add_force_volume, 'FORCE_WIND'),
-           (RLMM_OT_add_gravity_volume, 'FORCE_FORCE'), (RLMM_OT_add_post_process_volume, 'SHADERFX'),
-           (RLMM_OT_add_trigger_volume, 'MOD_WIREFRAME')), 'CUBE'),
+    (_menu("RLMM_MT_add_volume", "Volume", *VOLUMES), 'CUBE'),
     (_menu("RLMM_MT_add_visual", "Visual", (RLMM_OT_add_swag_light, 'LIGHT_SUN'),
            (RLMM_OT_add_cube_capture, 'MATSPHERE'), (RLMM_OT_add_camera, 'CAMERA_DATA')), 'HIDE_OFF'),
-    (_menu("RLMM_MT_add_actor", "Actor", (RLMM_OT_add_car_demo_actor, 'AUTO'), (RLMM_OT_add_interp_actor, 'ANIM'),
-           (RLMM_OT_add_dropshot_tile, 'MESH_CIRCLE')), 'OBJECT_DATA')]
+    (_menu("RLMM_MT_add_actor", "Actor", *ACTORS), 'OBJECT_DATA')]
 
 
 class RLMM_MT_add(bpy.types.Menu):

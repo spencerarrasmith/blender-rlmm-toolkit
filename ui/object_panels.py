@@ -10,7 +10,7 @@ from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE,
                            TYPE_KEY)
 from ..objects.settings import LOOKS
 from ..udk.definitions import LIGHTING_CHANNELS
-from . import icons
+from . import icons, tile_neighbors
 
 
 def _draw_player_spawn(layout, settings):
@@ -103,6 +103,7 @@ def _draw_dropshot_tile(layout, settings):
     layout.prop(settings, "tile_team")
     layout.prop(settings, "tile_max_damage")
     layout.prop(settings, "tile_car_collision")
+    tile_neighbors.draw_list(layout, settings)
 
 
 def _draw_actor(layout, settings):
