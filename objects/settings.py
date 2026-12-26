@@ -13,7 +13,7 @@ from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, Enu
 from .. import __package__ as base_package
 from ..udk.definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
 from . import archetypes, tiles
-from .add import PATH_NODE, POINT_IN_SPACE, TYPE_KEY
+from .add import DROPSHOT_TILE, PATH_NODE, POINT_IN_SPACE, TYPE_KEY, mark
 from .physical_materials import is_physical_material
 
 
@@ -179,6 +179,24 @@ class RLMM_SceneSettings(bpy.types.PropertyGroup):
     last_export: StringProperty(options={'HIDDEN'})             # JSON: its path and options, for exporting again
 
 
+_TILE_ACTOR = 4                 # the number of Dropshot Tile in actor_type
+
+
+def _shown_actor(self, stored, is_set):
+    """TYPE_KEY makes an object a tile, not what's stored here."""
+    return _TILE_ACTOR if tiles.is_tile(self.id_data) else stored
+
+
+def _choose_actor(self, chosen, stored, is_set):
+    obj = self.id_data
+    if chosen == _TILE_ACTOR:
+        mark(obj, DROPSHOT_TILE, False)
+        return stored
+    if tiles.is_tile(obj):
+        del obj[TYPE_KEY]
+    return chosen
+
+
 def _is_other_tile(self, obj):
     return tiles.is_tile(obj) and obj != self.id_data
 
@@ -313,8 +331,9 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Actor", description="Unreal Engine actor type",
         items=(('StaticMeshActor', "StaticMeshActor", "Never moves", 0),
                ('InterpActor', "InterpActor", "Movable mesh", 1),
-               ('CarDemoActor_TA', "CarDemoActor", "Demolishes cars on touch", 3)),     # 2 was KActor
-        default='StaticMeshActor')
+               ('CarDemoActor_TA', "CarDemoActor", "Demolishes cars on touch", 3),      # 2 was KActor
+               ('BreakOutActor_Platform_TA', "Dropshot Tile", "Floor tile for Dropshot", _TILE_ACTOR)),
+        default='StaticMeshActor', get_transform=_shown_actor, set_transform=_choose_actor)
     generate_kactor: BoolProperty(
         name="Generate KActor", description="Generate a KActor which moves with this mesh", default=False)
     kactor_collision: EnumProperty(

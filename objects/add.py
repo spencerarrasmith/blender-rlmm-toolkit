@@ -434,7 +434,7 @@ VOLUMES = ((RLMM_OT_add_goal, 'CUBE'), (RLMM_OT_add_blocking_volume, 'MOD_SOLIDI
            (RLMM_OT_add_dynamic_trigger_volume, 'ANIM'), (RLMM_OT_add_force_volume, 'FORCE_WIND'),
            (RLMM_OT_add_gravity_volume, 'FORCE_FORCE'), (RLMM_OT_add_post_process_volume, 'SHADERFX'),
            (RLMM_OT_add_trigger_volume, 'MOD_WIREFRAME'))
-ACTORS = ((RLMM_OT_add_car_demo_actor, 'AUTO'), (RLMM_OT_add_interp_actor, 'ANIM'),
+ACTORS = ((RLMM_OT_add_interp_actor, 'ANIM'), (RLMM_OT_add_car_demo_actor, 'AUTO'),
           (RLMM_OT_add_dropshot_tile, 'MESH_CIRCLE'))
 _submenus = [
     (_menu("RLMM_MT_add_gameplay", "Gameplay", (RLMM_OT_add_player_spawn, 'USER'), (RLMM_OT_add_pylon, 'EMPTY_AXIS'),

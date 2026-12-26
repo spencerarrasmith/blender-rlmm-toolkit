@@ -183,9 +183,9 @@ def _draw_rendering(layout, settings):
 # (title, draw function) of each section
 _MESH_LIGHTING = [("Shadows", _draw_mesh_shadows), ("Lighting Channels", _draw_mesh_lighting_channels)]
 _MESH_SECTIONS = {
-    'StaticMeshActor': [("Physical Material", _draw_physical_material), ("Collisions", _draw_collisions),
+    'StaticMeshActor': [("Collisions", _draw_collisions), ("Physical Material", _draw_physical_material),
                         ("Rendering", _draw_rendering), *_MESH_LIGHTING],
-    'InterpActor': [("Physical Material", _draw_interp_physical_material), ("Collisions", _draw_interp_collisions),
+    'InterpActor': [("Collisions", _draw_interp_collisions), ("Physical Material", _draw_interp_physical_material),
                     ("Rendering", _draw_hidden), *_MESH_LIGHTING],
     'CarDemoActor_TA': [("Rendering", _draw_hidden), *_MESH_LIGHTING]}
 _LIGHT_SECTIONS = [("Shadows", _draw_shadows), ("Lighting Channels", _draw_lighting_channels)]
@@ -202,7 +202,7 @@ _MARKER_SECTIONS = {
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
     GRAVITY_VOLUME: [("Gravity Volume", _draw_gravity_volume)],
     POST_PROCESS_VOLUME: [("Post Process Volume", _draw_post_process_volume)],
-    DROPSHOT_TILE: [("Dropshot Tile", _draw_dropshot_tile)]}
+    DROPSHOT_TILE: [("Actor", _draw_actor), ("Dropshot Tile", _draw_dropshot_tile)]}
 
 
 def _sections(obj):
