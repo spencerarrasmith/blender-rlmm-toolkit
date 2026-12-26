@@ -174,6 +174,7 @@ def _draw_interp_physical_material(layout, settings):
 
 def _draw_rendering(layout, settings):
     layout.prop(settings, "show_ball_indicator")
+    _draw_hidden(layout, settings)
 
 
 # (title, draw function) of each section

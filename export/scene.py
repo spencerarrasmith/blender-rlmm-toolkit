@@ -592,12 +592,13 @@ def _mesh_actor(marker, settings, surface):
     if marker == DROPSHOT_TILE:
         return {"kind": "BreakOutActor_Platform_TA", "team": settings.tile_team,
                 "max_damage": settings.tile_max_damage, "ball_indicator": settings.show_ball_indicator,
-                **_mesh_lighting(settings)}
+                "hidden": settings.hidden_game, **_mesh_lighting(settings)}
     if settings.actor_type in MOVING_ACTORS:
         return {"kind": settings.actor_type, "hidden": settings.hidden_game, **_mesh_lighting(settings)}
     return {"surface": surface, "channel": settings.rb_channel,
             "block_rigid_body": settings.block_rigid_body, "disable_all_rigid_body": settings.disable_all_rigid_body,
-            "ball_indicator": settings.show_ball_indicator, **_mesh_lighting(settings)}
+            "ball_indicator": settings.show_ball_indicator, "hidden": settings.hidden_game,
+            **_mesh_lighting(settings)}
 
 
 def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
@@ -606,7 +607,7 @@ def _ball_reactors(obj, mesh, sections, placing, looks, shared, taken):
     That takes a DynamicMeshActor_TA, which can't be solid. So as map makers do, it goes exactly over the static mesh,
     which stays complete and has the collision."""
     chosen = [i for i, material in enumerate(looks.shown(obj, sections)) if materials.reacts_to_ball(material)]
-    if not chosen:
+    if not chosen or obj.original.rlmm.hidden_game:            # it's only there to be seen
         return []
     if len(chosen) < len(sections):
         key = id(mesh), tuple(chosen)
