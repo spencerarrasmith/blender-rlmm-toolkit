@@ -215,6 +215,15 @@ class Boost:
 
 @dataclass
 class WorldSettings:
+    title: str = ""
+    author: str = ""
+    post_process: str = ""              # path of the game's PostProcessChain for the whole map, or "" for none
+    bloom: bool = True
+    bloom_scale: float = 1.0
+    bloom_threshold: float = 1.0
+    bloom_tint: tuple = (255, 255, 255)
+    scene_high_lights: tuple = (1.0, 1.0, 1.0)
+    scene_mid_tones: tuple = (1.0, 1.0, 1.0)
     scene_shadows: tuple = (0.04, 0.04, 0.04)
     mirror_type: str = "MFT_XY"         # a value of the game's EMirrorFieldType
     mirror_rotation: int = 180

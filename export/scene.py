@@ -995,9 +995,14 @@ def scene_to_map(context, name, options=Options()):
     levels, level_warnings = _streamed_levels(world.streamed_levels if "levels" in components else (), scale)
     warnings += level_warnings
     actors += [kactor for kactor, _ in kactors] + floor_actors
+    chain = world.world_post_process_chain
     world_settings = udk.WorldSettings(
-        tuple(world.scene_shadows), world.mirror_field_type, world.mirror_field_xy_rotation,
-        world.kill_z * scale, world.soft_kill * scale, world.can_mirror_training)
+        title=world.title.strip(), author=world.author.strip(), post_process="" if chain == 'NONE' else chain,
+        bloom=world.enable_bloom, bloom_scale=world.bloom_scale, bloom_threshold=world.bloom_threshold,
+        bloom_tint=_color(world.bloom_tint), scene_high_lights=tuple(world.scene_high_lights),
+        scene_mid_tones=tuple(world.scene_mid_tones), scene_shadows=tuple(world.scene_shadows),
+        mirror_type=world.mirror_field_type, mirror_rotation=world.mirror_field_xy_rotation,
+        kill_z=world.kill_z * scale, soft_kill=world.soft_kill * scale, can_mirror_training=world.can_mirror_training)
     balls, assets = ([item for item in in_package.values() if isinstance(item, kind)]
                      for kind in (udk.Ball, udk.MeshAsset))
     return udk.Map(name, pylons[0] if pylons else None, spawns, actors, lights, all_points, goals, boosts,

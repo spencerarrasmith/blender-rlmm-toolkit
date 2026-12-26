@@ -27,7 +27,13 @@ pack = struct.pack
 # ------------------------------------------------------------------ package
 
 def _fstring(text):
-    return pack("<i", len(text) + 1) + text.encode("latin-1") + b"\0" if text else pack("<i", 0)
+    if not text:
+        return pack("<i", 0)
+    try:
+        return pack("<i", len(text) + 1) + text.encode("latin-1") + b"\0"
+    except UnicodeEncodeError:                          # a negative length means two bytes per character
+        data = text.encode("utf-16-le") + b"\0\0"
+        return pack("<i", -(len(data) // 2)) + data
 
 
 class _Package:
@@ -601,6 +607,21 @@ def _cube_captures(p, level, captures):
         p.fill_actor(actors[-1], [p.object("StaticMesh", ball), p.object("SceneCapture", picture),
                                   p.vector("Location", capture.location), p.name_("Tag", kind)])
     return actors
+
+
+def _world_look(p, world):
+    """What the map has instead of the defaults of PostProcessSettings."""
+    white = 1.0, 1.0, 1.0
+    return [
+        *([] if world.bloom else [p.bool("bEnableBloom", False)]),
+        *(p.float(name, value) for name, value in (
+            ("Bloom_Scale", world.bloom_scale), ("Bloom_Threshold", world.bloom_threshold)) if value != 1.0),
+        *([p.struct("Bloom_Tint", "Color", bytes([*reversed(world.bloom_tint), 255]))]              # B, G, R, A
+          if tuple(world.bloom_tint) != (255, 255, 255) else []),
+        *(p.vector(name, value) for name, value in (
+            ("Scene_HighLights", world.scene_high_lights), ("Scene_MidTones", world.scene_mid_tones))
+          if tuple(value) != white),
+        p.vector("Scene_Shadows", world.scene_shadows)]
 
 
 def _physical_materials(p, actors):
@@ -1252,11 +1273,15 @@ def write_map(m):
     p.fill_object(map_info, [p.enum("MirrorFieldType", "EMirrorFieldType", world_settings.mirror_type),
                              p.int("MirrorFieldXYRotation", world_settings.mirror_rotation),
                              p.bool("bCanMirrorTraining", world_settings.can_mirror_training)])
+    folder, _, effects = world_settings.post_process.rpartition(".")
     p.fill_actor(info, [
-        p.struct("DefaultPostProcessSettings", "PostProcessSettings",
-                 [p.vector("Scene_Shadows", world_settings.scene_shadows)]),
+        p.struct("DefaultPostProcessSettings", "PostProcessSettings", _world_look(p, world_settings)),
+        *([p.object("WorldPostProcessChain", p.asset(folder, ("Engine", "PostProcessChain", effects)))]
+          if effects else []),
         p.bool("bMapNeedsLightingFullyRebuilt", True), p.bool("bPathsRebuilt", True),
         *([p.objects("StreamingLevels", levels)] if levels else []),
+        *(p.string(name, text) for name, text in (
+            ("Title", world_settings.title), ("Author", world_settings.author)) if text),
         p.object("MyMapInfo", map_info), p.float("KillZ", world_settings.kill_z),
         p.float("SoftKill", world_settings.soft_kill), p.bool("bSoftKillZ", True), p.name_("Tag", "WorldInfo")])
     # Kismet comes last, because it refers to all of the above

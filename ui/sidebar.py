@@ -15,6 +15,17 @@ class _SidebarPanel:
     bl_category = "RLMM Toolkit"        # the tab's name; panels that share it share the tab
 
 
+class RLMM_PT_map_info(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Map Info"
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.rlmm
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(settings, "title")
+        layout.prop(settings, "author")
+
+
 class RLMM_PT_world(_SidebarPanel, bpy.types.Panel):
     bl_label = "World Properties"
 
@@ -22,12 +33,30 @@ class RLMM_PT_world(_SidebarPanel, bpy.types.Panel):
         layout, settings = self.layout, context.scene.rlmm
         layout.use_property_split = True
         layout.use_property_decorate = False
-        layout.prop(settings, "scene_shadows")
         layout.prop(settings, "mirror_field_type")
         layout.prop(settings, "mirror_field_xy_rotation")
         layout.prop(settings, "can_mirror_training")
         layout.prop(settings, "kill_z")
         layout.prop(settings, "soft_kill")
+
+
+class RLMM_PT_rendering(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Rendering"
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.rlmm
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(settings, "world_post_process_chain")
+        layout.prop(settings, "enable_bloom")
+        column = layout.column()
+        column.active = settings.enable_bloom
+        column.prop(settings, "bloom_scale")
+        column.prop(settings, "bloom_threshold")
+        column.prop(settings, "bloom_tint")
+        layout.prop(settings, "scene_high_lights")
+        layout.prop(settings, "scene_mid_tones")
+        layout.prop(settings, "scene_shadows")
 
 
 class RLMM_UL_streamed_levels(bpy.types.UIList):
@@ -145,8 +174,8 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
 
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
-            RLMM_UL_archetypes, RLMM_PT_world, RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_prefabs,
-            RLMM_PT_export)
+            RLMM_UL_archetypes, RLMM_PT_map_info, RLMM_PT_world, RLMM_PT_rendering, RLMM_PT_streamed_levels,
+            RLMM_PT_archetypes, RLMM_PT_prefabs, RLMM_PT_export)
 
 
 def register():

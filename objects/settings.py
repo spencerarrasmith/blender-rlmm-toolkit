@@ -70,6 +70,14 @@ POST_PROCESS_CHAINS = [
     "PostProcess.Standard_PP", "ShatterShot_P.breakout_fx.PP.BreakOut_PP",
     "ShatterShot_P.breakout_fx.PP.BreakOut_Reflection_PP", "ShatterShot_VFX.breakout_fx.PP.BreakOut_Reflection_PP"]
 
+# The game's own for the whole view. Of these, the sample maps have the first two
+WORLD_CHAINS = [
+    "PostProcess.Standard_PP", "ShatterShot_P.breakout_fx.PP.BreakOut_PP", "PostProcess.Retro_PP",
+    "ARC_P.SpaceStation_FX.PP.SpaceStation_PP", "ARC_Standard_P.SpaceStation_FX.PP.SpaceStation_PP",
+    "ARC_Darc_P.Beach_Materials.Beach_PP", "Beach_P.Beach_Materials.Beach_PP", "Farm_P.Farm_FX.PP.Farm_PP",
+    "NeoTokyo_P.Proto_Neo_FX.Environment.PP.Neo_PP", "NeoTokyo_Standard_P.Proto_Neo_FX.Environment.PP.Neo_PP",
+    "NeoTokyo_Toon_P.Proto_Neo_Toonset.postproc.PP_NeoToonTest", "Underwater_P.UND_FX.Environment.PP.UND_PP"]
+
 
 def _assets(paths):
     """Dropdown items for things from the game's packages. Those called the same also say which package."""
@@ -148,6 +156,26 @@ class RLMM_Preferences(bpy.types.AddonPreferences):
 
 
 class RLMM_SceneSettings(bpy.types.PropertyGroup):
+    title: StringProperty(name="Title", description="Name of the map")
+    author: StringProperty(name="Author", description="Your name")
+    world_post_process_chain: EnumProperty(
+        name="World Post Process Chain", description="In-game post process chain for the whole map",
+        items=[('NONE', "None", "Game default"), *_assets(WORLD_CHAINS)])
+    enable_bloom: BoolProperty(
+        name="Enable Bloom", description="Glow around bright surfaces", default=True)
+    bloom_scale: FloatProperty(
+        name="Bloom Scale", description="Strength of the glow", min=0.0, soft_max=2.0, default=1.0)
+    bloom_threshold: FloatProperty(
+        name="Bloom Threshold", description="Brightness at which glow starts", min=0.0, soft_max=2.0, default=1.0)
+    bloom_tint: FloatVectorProperty(
+        name="Bloom Tint", description="Color of the glow",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=(1.0, 1.0, 1.0))
+    scene_high_lights: FloatVectorProperty(
+        name="Scene High Lights", description="Sets brightest color in the map",
+        subtype='COLOR', size=3, min=0.0, soft_max=2.0, default=(1.0, 1.0, 1.0))
+    scene_mid_tones: FloatVectorProperty(
+        name="Scene Mid Tones", description="Sets middle colors in the map",
+        subtype='COLOR', size=3, min=0.0, soft_max=2.0, default=(1.0, 1.0, 1.0))
     scene_shadows: FloatVectorProperty(
         name="Scene Shadows", description="Sets darkest shadow color in the map",
         subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.04, 0.04, 0.04))
