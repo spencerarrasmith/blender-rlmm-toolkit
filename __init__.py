@@ -5,7 +5,7 @@
     export      from the scene to what's in udk
     kismet      the node editor and its export
     objects     what's in the scene and its settings
-    ui          panels and icons
+    ui          panels, icons and workspaces
 
 What Blender has to know about is in modules with register() and unregister(). To add one, import it
 here and list it in _modules.
@@ -13,11 +13,11 @@ here and list it in _modules.
 from .export import scene
 from .kismet import nodes, text
 from .objects import add, archetypes, materials, physical_materials, prefabs, settings
-from .ui import icons, object_panels, sidebar
+from .ui import icons, object_panels, sidebar, workspaces
 
 # icons and settings first, the others use them
 _modules = (icons, settings, materials, physical_materials, add, archetypes, prefabs, scene, object_panels, sidebar,
-            nodes, text)
+            nodes, text, workspaces)
 
 
 def register():

@@ -4,13 +4,17 @@ from pathlib import Path
 
 import bpy.utils.previews
 
-_FILES = {"logo": "logo_rlmm_blender.svg"}
+_FILES = {"logo": "logo_rlmm_blender.svg", "kismet": "logo_rlmm_kismet.svg"}
 
 _previews = None
 
 
 def logo():
     return _previews["logo"].icon_id
+
+
+def kismet():
+    return _previews["kismet"].icon_id
 
 
 def register():
