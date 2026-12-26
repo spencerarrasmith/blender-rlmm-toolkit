@@ -767,7 +767,7 @@ def _boosts(p, level, boosts, materials):
     return actors
 
 
-def _mesh_actors(p, level, actors, materials, physical_material):
+def _mesh_actors(p, level, actors, materials, physical_material, wrote):
     """Meshes and what's placed with them. Returns the actors' references."""
     stored = {}
 
@@ -781,6 +781,7 @@ def _mesh_actors(p, level, actors, materials, physical_material):
             p.fill_object(ref, [p.object("BodySetup", body)] if body else [p.bool(name, False) for name in (
                 "UseSimpleRigidBodyCollision", "UseSimpleBoxCollision", "UseSimpleLineCollision") if mesh.solid],
                 native, [bulk_at])
+            wrote(mesh)
         return stored[id(mesh)]
 
     refs = [p.export(p.class_(MESH_ACTORS[placed.kind], placed.kind), level, f"{placed.kind}_{i}", ACTOR)
@@ -1155,8 +1156,8 @@ def _kismet(p, outer, nodes, names, refer, refs):
     return own
 
 
-def write_map(m):
-    """The bytes of a .udk file."""
+def write_map(m, wrote=lambda mesh: None):
+    """The bytes of a .udk file. `wrote` is called after each mesh in the level, which takes the most time."""
     p = _Package()
     engine, game = (lambda n: p.class_("Engine", n)), (lambda n: p.class_("tagame", n))
     channels = p.lighting_channels
@@ -1260,7 +1261,7 @@ def write_map(m):
                            + [material for item in (*m.balls, *m.assets) for material in item.materials])
 
     physical_material = _physical_materials(p, m.actors)
-    mesh_actors = _mesh_actors(p, level, m.actors, materials, physical_material)
+    mesh_actors = _mesh_actors(p, level, m.actors, materials, physical_material, wrote)
     goals = _goals(p, level, m.goals, {id(point): ref for point, ref in zip(m.points, points)})
     boosts = _boosts(p, level, m.boosts, materials)
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)

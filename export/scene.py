@@ -29,6 +29,7 @@ from ..udk import classes as udk, package
 from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
                                POST_PROCESS_SWITCHES, TEXTURE)
 from . import collision, matinee, textures
+from .progress import Progress
 
 UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
@@ -263,13 +264,15 @@ def _picture(image):
 class _Materials:
     """Converts Blender materials, each once, and remembers what couldn't be exported."""
     encoded = {}                        # the textures of the last export, by what they were made from
+    known = set()                       # the names of their images
 
-    def __init__(self, taken, options):
+    def __init__(self, taken, options, progress):
         self.enabled = "materials" in options.components
         self.resize, self.limit = options.resize_textures, options.texture_limit
         self.taken, self.converted, self.plain, self.unusable = taken, {}, set(), set()
         self.textures, self.used, self.unreadable, self.resized = {}, {}, set(), set()
         self.unnamed, self.kept = set(), set()
+        self.images, self.progress = set(), progress
 
     @staticmethod
     def shown(obj, sections):
@@ -338,8 +341,12 @@ class _Materials:
         mipmaps = not image.rlmm.no_mipmaps
         key = hashlib.md5(np.ascontiguousarray(picture)).digest(), picture.shape, srgb, normal, mipmaps, \
             self.resize, self.limit
-        result = self.encoded.get(key) or textures.texture(
-            "", picture, srgb, normal, mipmaps, self.resize, self.limit)
+        result = self.encoded.get(key)
+        if not result:
+            self.progress.before(f"Encoding {image.name}")
+            result = textures.texture("", picture, srgb, normal, mipmaps, self.resize, self.limit)
+        self.images.add(image.name)
+        self.progress.step(_encoding_time(image, self.limit))
         result = replace(result, name=_identifier(image.name.rpartition(".")[0] or image.name, self.taken))
         self.used[key] = result
         limited = self.limit < MAX_TEXTURE_SIZE and \
@@ -352,7 +359,7 @@ class _Materials:
 
     def finish(self):
         """Keep the textures for the next export. Returns the warnings."""
-        _Materials.encoded = self.used
+        _Materials.encoded, _Materials.known = self.used, self.images
         return list(self._warnings())
 
     def _warnings(self):
@@ -766,7 +773,43 @@ def _within_limits(context, options):
     return check
 
 
-def scene_to_map(context, name, options=Options()):
+# About how many seconds things take. Only for the progress bar, so just their proportions matter
+_READ_TRIANGLE, _WRITE_TRIANGLE, _ENCODE_PIXEL, _EACH = 4e-6, 18e-6, 7e-7, 1e-3
+
+
+def _encoding_time(image, limit):
+    if image.name in _Materials.known:
+        return _EACH
+    width, height = (min(side, limit) for side in image.size)
+    return _ENCODE_PIXEL * width * height
+
+
+def _reading_time(mesh):
+    return _EACH + _READ_TRIANGLE * (len(mesh.loops) - 2 * len(mesh.polygons))
+
+
+def _writing_time(mesh):
+    return _EACH + _WRITE_TRIANGLE * len(mesh.triangles)
+
+
+def _estimate(depsgraph, within_limits, options):
+    """About how long it takes to read everything, and to write it. Meshes and images only count once."""
+    meshes, used = {}, set()
+    for instance in depsgraph.object_instances:
+        obj = instance.object
+        if obj.type == 'MESH' and within_limits(instance) and obj.data.as_pointer() not in meshes:
+            triangles = len(obj.data.loops) - 2 * len(obj.data.polygons)
+            meshes[obj.data.as_pointer()] = _reading_time(obj.data), _EACH + _WRITE_TRIANGLE * triangles
+            used.update(slot.material.original for slot in obj.material_slots if slot.material)
+    images = {node.image for material in used if materials.surface_group(material)
+              for node in material.node_tree.nodes if node.type == 'TEX_IMAGE' and node.image}
+    reading, writing = (sum(times) for times in zip(*meshes.values())) if meshes else (0.0, 0.0)
+    if "materials" in options.components:
+        reading += sum(_encoding_time(image, options.texture_limit) for image in images)
+    return reading, writing
+
+
+def scene_to_map(context, name, options=Options(), progress=Progress()):
     """Everything visible in the view layer that the options ask for. Returns (udk.Map, warnings)."""
     components, within_limits = options.components, _within_limits(context, options)
     for obj in context.objects_in_mode:
@@ -786,12 +829,14 @@ def scene_to_map(context, name, options=Options()):
     points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
     shared, taken = {}, {"theworld", "brush", "archetypes"}
     surfaces = {None: None}             # {physical material: udk.Surface}
-    looks = _Materials(taken, options)
+    looks = _Materials(taken, options, progress)
 
     not_in_level = set(archetypes.objects_in(context.scene))
     pairs = collision.Pairs(context, scale)
 
     depsgraph = context.evaluated_depsgraph_get()
+    reading, writing = _estimate(depsgraph, within_limits, options)
+    progress.stage("Reading objects", reading / (reading + writing or 1.0), reading)
     for instance in depsgraph.object_instances:
         obj, matrix = instance.object, instance.matrix_world.copy()
         if not instance.show_self or (instance.parent if instance.is_instance else obj).original in not_in_level:
@@ -881,6 +926,7 @@ def scene_to_map(context, name, options=Options()):
                 if key not in shared:
                     shared[key] = _meshes(obj, Matrix.Diagonal((*(stretch or (1, 1, 1)), 1)), scale,
                                           obj.data.name, taken)
+                    progress.step(_reading_time(obj.data))
                 meshes = shared[key]
                 axes = [_mirror(turn @ Vector(axis)) for axis in ((1, 0, 0), (0, 0, 1))]
                 placing = tuple(location), _rotator(*axes), tuple(size)
@@ -890,6 +936,7 @@ def scene_to_map(context, name, options=Options()):
                     warnings.append(f"{obj.name}: scaled to nothing, skipped")
                     continue
                 meshes, placing = _meshes(obj, matrix, scale, obj.name, taken), (tuple(location),)
+                progress.step(_reading_time(obj.data))
             for i, (mesh, _) in enumerate(meshes):
                 if mesh.hulls or mesh.sphere or not mesh.solid:     # shared, and done already
                     continue
@@ -1041,15 +1088,17 @@ class _ExportOptions:
                           self.use_selection, self.use_active_collection, self.resize_textures,
                           int(self.max_texture_size))
         try:
-            scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()), options)
-            data = package.write_map(scene_map)
-            path.write_bytes(data)
+            with Progress(context) as progress:
+                scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()), options, progress)
+                meshes = {id(mesh): mesh for actor in scene_map.actors for mesh in (actor.mesh, *actor.pieces)}
+                progress.stage("Writing meshes", 1.0, sum(map(_writing_time, meshes.values())))
+                data = package.write_map(scene_map, lambda mesh: progress.step(_writing_time(mesh)))
+                progress.stage("Saving", 1.0, 0)
+                path.write_bytes(data)
         except (ExportError, OSError) as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
-        summary = f"Exported {len(scene_map.actors)} meshes, {len(scene_map.lights)} lights, " \
-                  f"{len(scene_map.spawns)} player spawns, {len(scene_map.goals)} goals, " \
-                  f"{len(scene_map.volumes)} volumes and {len(scene_map.boosts)} boosts to {path.name}"
+        summary = f"Exported {path.name}"
         limits = ["the selection"] * options.selected + ["the active collection"] * options.collection
         if limits:
             summary += f". Limited to {' and '.join(limits)}"
