@@ -637,6 +637,26 @@ def _fogs(p, level, fogs):
     return actors
 
 
+def _emitters(p, level, emitters):
+    actors = []
+    for i, emitter in enumerate(emitters):
+        actors.append(p.export(p.class_("Engine", "Emitter"), level, f"Emitter_{i}", ACTOR))
+        kind = "ParticleSystemComponent"
+        component = p.export(p.class_("Engine", kind), actors[-1], f"{kind}_{i}", INNER,
+                             p.default("Engine", "Emitter", kind, kind + "0"))
+        path, _, name = emitter.template.rpartition(".")
+        p.fill_component(component, [
+            p.object("Template", p.asset(path, ("Engine", "ParticleSystem", name))),
+            p.object("ReplacementPrimitive", 0), p.lighting_channels("Dynamic")])
+        props = [p.object(kind, component), p.vector("Location", emitter.location)]
+        if any(emitter.rotation):
+            props.append(p.rotator("Rotation", emitter.rotation))
+        if any(abs(s - 1) > 1e-6 for s in emitter.scale):
+            props.append(p.vector("DrawScale3D", emitter.scale))
+        p.fill_actor(actors[-1], [*props, p.name_("Tag", "Emitter")])
+    return actors
+
+
 def _world_look(p, world):
     """What the map has instead of the defaults of PostProcessSettings."""
     white = 1.0, 1.0, 1.0
@@ -1295,7 +1315,7 @@ def write_map(m, wrote=lambda mesh: None):
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)
 
     cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
-    fogs = _fogs(p, level, m.fogs)
+    fogs, emitters = _fogs(p, level, m.fogs), _emitters(p, level, m.emitters)
     balls, assets = _balls(p, m.balls, materials), _mesh_assets(p, m.assets, materials)
     levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
@@ -1318,7 +1338,7 @@ def write_map(m, wrote=lambda mesh: None):
     placed = {id(item): ref for items, refs in (
         (m.spawns, spawns), ([m.pylon] if pylon else [], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
         (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
-        (m.cameras, cameras), (m.captures, captures), (m.fogs, fogs),
+        (m.cameras, cameras), (m.captures, captures), (m.fogs, fogs), (m.emitters, emitters),
         (m.balls, balls), (m.assets, assets))
         for item, ref in zip(items, refs)}
 
@@ -1332,7 +1352,7 @@ def write_map(m, wrote=lambda mesh: None):
     p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
     route = [ref for ref in chain if ref] or [0]
     actors = [info, brush, *spawns, *([pylon] if pylon else []), *points, *goals, *volumes, *boosts, *lights,
-              *cameras, *captures, *fogs, *mesh_actors]                 # the first two have fixed places
+              *cameras, *captures, *fogs, *emitters, *mesh_actors]      # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL

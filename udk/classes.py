@@ -192,6 +192,15 @@ class Fog:
 
 
 @dataclass
+class Emitter:
+    """Plays one of the game's particle systems from the start."""
+    template: str                       # its full name, like Package.Group.Name
+    location: tuple
+    rotation: tuple = (0, 0, 0)
+    scale: tuple = (1.0, 1.0, 1.0)
+
+
+@dataclass
 class Goal:
     location: tuple                     # center of the box a ball has to be in to score
     rotation: tuple
@@ -364,5 +373,6 @@ class Map:
     cameras: list = field(default_factory=list)
     captures: list = field(default_factory=list)        # CubeCaptures
     fogs: list = field(default_factory=list)
+    emitters: list = field(default_factory=list)
     balls: list = field(default_factory=list)
     assets: list = field(default_factory=list)          # MeshAssets

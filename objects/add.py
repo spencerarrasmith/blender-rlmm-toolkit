@@ -29,6 +29,7 @@ BOOST_PILL = "BOOST_PILL"
 SWAG_LIGHT = "SWAG_LIGHT"
 CUBE_CAPTURE = "CUBE_CAPTURE"
 FOG = "FOG"
+PARTICLE_SYSTEM = "PARTICLE_SYSTEM"
 BLOCKING_VOLUME = "BLOCKING_VOLUME"
 DYNAMIC_TRIGGER_VOLUME = "DYNAMIC_TRIGGER_VOLUME"
 FORCE_VOLUME = "FORCE_VOLUME"
@@ -319,6 +320,13 @@ class RLMM_OT_add_fog(_AddMarker, bpy.types.Operator):
     marker_type = FOG
 
 
+class RLMM_OT_add_particle_system(_AddMarker, bpy.types.Operator):
+    """In-game particle effect"""
+    bl_idname = "rlmm.add_particle_system"
+    bl_label = "Particle System"
+    marker_type = PARTICLE_SYSTEM
+
+
 class RLMM_OT_add_camera(AddObjectHelper, bpy.types.Operator):
     """Viewpoint upon map load"""
     bl_idname = "rlmm.add_camera"
@@ -450,7 +458,7 @@ _submenus = [
     (_menu("RLMM_MT_add_volume", "Volume", *VOLUMES), 'CUBE'),
     (_menu("RLMM_MT_add_visual", "Visual", (RLMM_OT_add_swag_light, 'LIGHT_SUN'),
            (RLMM_OT_add_cube_capture, 'MATSPHERE'), (RLMM_OT_add_camera, 'CAMERA_DATA'),
-           (RLMM_OT_add_fog, 'OUTLINER_DATA_VOLUME')), 'HIDE_OFF'),
+           (RLMM_OT_add_fog, 'OUTLINER_DATA_VOLUME'), (RLMM_OT_add_particle_system, 'PARTICLES')), 'HIDE_OFF'),
     (_menu("RLMM_MT_add_actor", "Actor", *ACTORS), 'OBJECT_DATA')]
 
 
@@ -471,7 +479,7 @@ def _draw_menu(self, context):
 _classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_point_in_space,
             RLMM_OT_add_path_node,
             RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill, RLMM_OT_add_swag_light,
-            RLMM_OT_add_cube_capture, RLMM_OT_add_camera, RLMM_OT_add_fog,
+            RLMM_OT_add_cube_capture, RLMM_OT_add_camera, RLMM_OT_add_fog, RLMM_OT_add_particle_system,
             RLMM_OT_add_blocking_volume, RLMM_OT_add_dynamic_trigger_volume, RLMM_OT_add_force_volume,
             RLMM_OT_add_gravity_volume, RLMM_OT_add_post_process_volume, RLMM_OT_add_trigger_volume,
             RLMM_OT_add_interp_actor, RLMM_OT_add_car_demo_actor, RLMM_OT_add_dropshot_tile,

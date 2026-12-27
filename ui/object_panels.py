@@ -4,11 +4,10 @@ import bpy
 
 from ..export.collision import MESH_TYPES, PREFIX, has_shapes
 from ..export.scene import LIGHT_KINDS, lighting_names
-from ..objects import physical_materials
+from ..objects import materials, physical_materials
 from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
-                           FOG,
-                           FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
-                           TYPE_KEY)
+                           FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM, PLAYER_SPAWN, POST_PROCESS_VOLUME,
+                           PYLON, SWAG_LIGHT, TYPE_KEY)
 from ..objects.settings import LOOKS
 from ..udk.definitions import LIGHTING_CHANNELS
 from . import icons, tile_neighbors
@@ -89,6 +88,15 @@ def _draw_fog(layout, settings):
         row.use_property_split = False
         row.prop(settings, name + "brightness", text="")
         row.prop(settings, name + "color", text="")
+
+
+def _draw_particle_system(layout, settings):
+    column = layout.column()
+    column.use_property_split = False
+    column.label(text="Asset:")
+    column.prop(settings, "particle_system", text="", placeholder="ParticleSystem'Package.Group.Name'")
+    if settings.particle_system and not materials.parse_reference(settings.particle_system, "ParticleSystem"):
+        column.label(text="Not a full name like ParticleSystem'Package.Group.Name'", icon='ERROR')
 
 
 def _draw_camera(layout, settings):
@@ -226,6 +234,7 @@ _MARKER_SECTIONS = {
     SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS],
     CUBE_CAPTURE: [("SceneCaptureCubeMapActor", _draw_cube_capture)],
     FOG: [("Fog", _draw_fog)],
+    PARTICLE_SYSTEM: [("Particle System", _draw_particle_system)],
     BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume), ("Physical Material", _draw_physical_material)],
     DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],

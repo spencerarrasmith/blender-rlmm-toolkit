@@ -360,10 +360,10 @@ def use_dummy(mesh, reference):
         bpy.data.materials.remove(own)
 
 
-def parse_reference(reference):
-    """The udk GameMaterial for something like Material'Package.Group.Name', or None."""
-    found = re.fullmatch(r"(Material|DecalMaterial|MaterialInstanceConstant|MaterialInstanceTimeVarying)"
-                         r"'([\w-]+(?:\.[\w-]+)+)'", reference.strip())
+def parse_reference(reference, *kinds):
+    """The udk GameMaterial for something like Material'Package.Group.Name', or None. `kinds`: classes to accept."""
+    kinds = kinds or ("Material", "DecalMaterial", "MaterialInstanceConstant", "MaterialInstanceTimeVarying")
+    found = re.fullmatch(rf"({'|'.join(kinds)})'([\w-]+(?:\.[\w-]+)+)'", reference.strip())
     return found and GameMaterial(*found.groups())
 
 

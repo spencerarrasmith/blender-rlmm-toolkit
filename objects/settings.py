@@ -396,6 +396,9 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     fog_color: FloatVectorProperty(
         name="Light Inscattering Color", description="Fog color towards the sky",
         subtype='COLOR', size=3, min=0.0, max=1.0, default=[(value / 255) ** 2.2 for value in (245, 212, 41)])
+    # Particle systems
+    particle_system: StringProperty(
+        name="Asset", description="Format: ParticleSystem'Package.Group.Name'")
     # Cameras
     camera_actor: BoolProperty(
         name="CameraActor", description="Default viewpoint on map load", default=False)

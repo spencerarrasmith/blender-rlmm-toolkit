@@ -21,9 +21,9 @@ from .. import __package__ as base_package
 from ..kismet import export as kismet
 from ..objects import archetypes, materials, physical_materials, tiles
 from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
-                           DYNAMIC_TRIGGER_VOLUME, FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
-                           POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME,
-                           TYPE_KEY)
+                           DYNAMIC_TRIGGER_VOLUME, FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM, PATH_NODE,
+                           PLAYER_SPAWN, POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH,
+                           TRIGGER_VOLUME, TYPE_KEY)
 from ..objects.settings import LOOKS
 from ..udk import classes as udk, package
 from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
@@ -51,7 +51,7 @@ LIGHT_KINDS = {'POINT': "PointLight", 'SUN': "DirectionalLight", 'SPOT': "SpotLi
 # What can be left out of an export: its name in code, label, icon, and what's in it
 COMPONENTS = [
     ("meshes", "Meshes", 'MESH_DATA', "StaticMeshActors, and the DynamicMeshActors of their materials"),
-    ("actors", "Actors", 'OBJECT_DATA', "InterpActors, CarDemoActors and Dropshot Tiles"),
+    ("actors", "Actors", 'OBJECT_DATA', "InterpActors, CarDemoActors, Dropshot Tiles and Particle Systems"),
     ("materials", "Materials", 'MATERIAL', "Materials and their textures. Without them, exporting is a lot faster"),
     ("gameplay", "Gameplay", 'USER', "The Pylon and Player Spawns. Only leave them out for levels that others stream"),
     ("boosts", "Boosts", 'MESH_CAPSULE', "Boost Pads and Boost Pills"),
@@ -761,8 +761,7 @@ def _component(obj, marker):
         return "gameplay" if marker in (PLAYER_SPAWN, PYLON) else "boosts" if marker in BOOSTS else \
             "volumes" if marker in (GOAL, *VOLUMES) else {
                 POINT_IN_SPACE: "logic", PATH_NODE: "logic", SWAG_LIGHT: "lights", FOG: "lights",
-                CUBE_CAPTURE: "cameras",
-                DROPSHOT_TILE: "actors"}.get(marker)
+                CUBE_CAPTURE: "cameras", DROPSHOT_TILE: "actors", PARTICLE_SYSTEM: "actors"}.get(marker)
     if obj.type == 'MESH':                                      # curves, text and such come up as meshes too
         return "actors" if obj.original.rlmm.actor_type in {'InterpActor', 'CarDemoActor_TA'} else "meshes"
     return {'LIGHT': "lights", 'CAMERA': "cameras"}.get(obj.type)
@@ -828,7 +827,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
-    cameras, captures, fogs = [], [], []
+    cameras, captures, fogs, emitters = [], [], [], []
     tiles_made = []                     # (udk.MeshActor, size, object, what it's an instance of)
     placed = {}                         # {object: what it is in the map}, for Kismet
     bodies = {}                         # {object: (its matrix, all that it is in the map)}, for Matinees
@@ -866,7 +865,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             if not physical.ak_switch_value.isascii():
                 warnings.append(f"{physical.name}: an Ak Switch Value can only have plain letters, left out")
         surface = surfaces[physical]
-        before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures, fogs
+        before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures, fogs, emitters
         counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
@@ -905,6 +904,13 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             captures.append(_cube_capture(obj, location, scale))
         elif marker == FOG:
             fogs.append(_fog(settings, location, scale))
+        elif marker == PARTICLE_SYSTEM:
+            if template := materials.parse_reference(settings.particle_system, "ParticleSystem"):
+                _, rotation, size = matrix.decompose()
+                axes = [_mirror(rotation @ Vector(axis)) for axis in ((1, 0, 0), (0, 0, 1))]
+                emitters.append(udk.Emitter(template.path, tuple(location), _rotator(*axes), tuple(size)))
+            else:
+                warnings.append(f"{obj.name}: its Asset isn't like ParticleSystem'Package.Group.Name', skipped")
         elif obj.type == 'CAMERA':
             if settings.camera_actor:
                 cameras.append(_camera(obj, matrix, scale, context.scene))
@@ -1064,7 +1070,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
     balls, assets = ([item for item in in_package.values() if isinstance(item, kind)]
                      for kind in (udk.Ball, udk.MeshAsset))
     return udk.Map(name, pylons[0] if pylons else None, spawns, actors, lights, all_points, goals, boosts,
-                   world_settings, volumes, nodes, levels, cameras, captures, fogs, balls, assets), warnings
+                   world_settings, volumes, nodes, levels, cameras, captures, fogs, emitters, balls, assets), warnings
 
 
 def last_export(scene):
