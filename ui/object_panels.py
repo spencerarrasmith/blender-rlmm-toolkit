@@ -13,8 +13,22 @@ from ..udk.definitions import LIGHTING_CHANNELS
 from . import icons, tile_neighbors
 
 
+def _draw_team(layout, settings, team, index):
+    """A button for each team, and the number for anything else."""
+    split = layout.split(factor=0.28)               # less than Blender's 0.4, so that all of it fits
+    label = split.row()
+    label.alignment = 'RIGHT'
+    label.label(text="Team")
+    split = split.split(factor=0.66, align=True)
+    split.use_property_split = False
+    row = split.row(align=True)
+    row.prop_enum(settings, team, 'BLUE')
+    row.prop_enum(settings, team, 'ORANGE')
+    split.prop(settings, index, text="")
+
+
 def _draw_player_spawn(layout, settings):
-    layout.prop(settings, "team_index")
+    _draw_team(layout, settings, "spawn_team", "team_index")
     layout.prop(settings, "primary_start")
 
 
@@ -26,7 +40,7 @@ def _draw_pylon(layout, settings):
 def _draw_goal(layout, settings):
     layout.prop(settings, "goal_orientation")
     layout.prop(settings, "goal_direction")
-    layout.prop(settings, "team_num")
+    _draw_team(layout, settings, "goal_team", "team_num")
     layout.prop(settings, "points_to_award")
     layout.prop(settings, "goal_enabled")
     layout.prop(settings, "no_goal_indicator")

@@ -78,6 +78,16 @@ WORLD_CHAINS = [
     "NeoTokyo_P.Proto_Neo_FX.Environment.PP.Neo_PP", "NeoTokyo_Standard_P.Proto_Neo_FX.Environment.PP.Neo_PP",
     "NeoTokyo_Toon_P.Proto_Neo_Toonset.postproc.PP_NeoToonTest", "Underwater_P.UND_FX.Environment.PP.UND_PP"]
 
+# The numbers are the game's. OTHER has no button, it's for any number that isn't a team
+TEAMS = [('BLUE', "Blue", "", 0), ('ORANGE', "Orange", "", 1), ('OTHER', "Other", "", 2)]
+
+
+def _team(index, description):
+    """The team as a name, for buttons. What's stored is the number in the setting called `index`."""
+    return EnumProperty(
+        name="Team", description=description, items=TEAMS, options={'SKIP_SAVE'},
+        get=lambda self: min(getattr(self, index), 2), set=lambda self, team: setattr(self, index, team))
+
 
 def _assets(paths):
     """Dropdown items for things from the game's packages. Those called the same also say which package."""
@@ -270,6 +280,7 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     team_index: IntProperty(
         name="Team Index", description="0 = Blue, 1 = Orange",
         min=0, soft_max=1, max=255, default=1)
+    spawn_team: _team("team_index", "Team that spawns here")
     primary_start: BoolProperty(
         name="Primary Start", description="Set False for Demo respawns",
         default=True)
@@ -289,7 +300,8 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         type=bpy.types.Object, poll=_is_point)
     team_num: IntProperty(
         name="Team Num", description="0 = Award point to Blue, 1 = Orange",
-        min=0, max=1, default=0)
+        min=0, soft_max=1, max=255, default=0)
+    goal_team: _team("team_num", "Team that gets the point")
     points_to_award: IntProperty(
         name="Points To Award", description="Score per goal", min=0, default=1)
     goal_enabled: BoolProperty(
