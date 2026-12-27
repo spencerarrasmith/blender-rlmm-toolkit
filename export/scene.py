@@ -458,7 +458,7 @@ def _cube_capture(obj, location, scale):
     settings = obj.original.rlmm
     chain = settings.capture_post_process
     return udk.CubeCapture(tuple(location), settings.capture_target, "" if chain == 'NONE' else chain,
-                           settings.capture_frame_rate, settings.capture_near_plane * scale,
+                           settings.capture_frame_rate, settings.capture_max_time, settings.capture_near_plane * scale,
                            settings.capture_far_plane * scale)
 
 

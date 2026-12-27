@@ -70,6 +70,7 @@ def _draw_cube_capture(layout, settings):
     layout.prop(settings, "capture_target")
     layout.prop(settings, "capture_post_process")
     layout.prop(settings, "capture_frame_rate")
+    layout.prop(settings, "capture_max_time")
     layout.prop(settings, "capture_near_plane")
     layout.prop(settings, "capture_far_plane")
 

@@ -602,6 +602,7 @@ def _cube_captures(p, level, captures):
         p.fill_component(picture, [
             p.object("TextureTarget", asset("TextureRenderTargetCube", capture.target)),
             p.float("NearPlane", capture.near_plane), p.float("FarPlane", capture.far_plane),
+            *([p.float("MaxCaptureTime", capture.max_time)] if capture.max_time else []),
             p.bool("bEnablePostProcess", True), p.bool("bEnableFog", True), p.float("FrameRate", capture.frame_rate),
             *([p.object("PostProcess", chain)] if chain else [])])
         p.fill_actor(actors[-1], [p.object("StaticMesh", ball), p.object("SceneCapture", picture),

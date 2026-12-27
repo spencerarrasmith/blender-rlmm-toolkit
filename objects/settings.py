@@ -359,6 +359,9 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         items=[('NONE', "None", "No filter"), *_assets(POST_PROCESS_CHAINS)], default="PostProcess.Cubemap_Blur64_PP")
     capture_frame_rate: FloatProperty(
         name="Frame Rate", description="0 = capture once on level load", min=0.0, default=0.0)
+    capture_max_time: FloatProperty(
+        name="Max Capture Time", description="Stop capturing after this long, 0 breaks reflections",
+        min=0.0, soft_max=10.0, default=2.0, unit='TIME_ABSOLUTE')
     capture_near_plane: FloatProperty(
         name="Near Plane", description="Cull all closer geometry",
         subtype='DISTANCE', unit='LENGTH', min=0.0, default=0.1)

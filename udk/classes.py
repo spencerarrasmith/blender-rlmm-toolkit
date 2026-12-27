@@ -168,6 +168,7 @@ class CubeCapture:
     target: str                         # the full name of a TextureRenderTargetCube of the game
     post_process: str = ""              # and of a PostProcessChain, if any
     frame_rate: float = 0.0             # pictures per second, or 0 for only one
+    max_time: float = 2.0               # seconds until it stops. With 0, the class default, there are no reflections
     near_plane: float = 10.0
     far_plane: float = 1000000.0
 
