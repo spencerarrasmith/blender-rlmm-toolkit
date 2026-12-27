@@ -7,6 +7,7 @@ from ..export.collision import PREFIX, is_collision, partner
 from ..export.scene import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
 from ..objects.archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
 from ..udk.definitions import BALL_FOLDER
+from .outlines import draw_settings
 
 
 class _SidebarPanel:
@@ -21,7 +22,7 @@ class RLMM_PT_overlays(_SidebarPanel, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         layout.active = context.space_data.overlay.show_overlays
-        layout.prop(context.preferences.addons[base_package].preferences, "team_sides")
+        draw_settings(layout, context)
 
 
 class RLMM_PT_map_info(_SidebarPanel, bpy.types.Panel):

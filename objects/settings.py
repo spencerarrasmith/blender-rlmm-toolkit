@@ -161,10 +161,15 @@ class RLMM_Preferences(bpy.types.AddonPreferences):
     team_sides: BoolProperty(
         name="Team Sides", description="Tint the background blue and orange along Y", default=True,
         update=_changed_view)
+    max_multiplayer_size: BoolProperty(
+        name="Max Multiplayer Size", description="Show the largest size for multiplayer maps", update=_changed_view)
+    soccar_field: BoolProperty(
+        name="Soccar Field", description="Show the outline of the standard field", update=_changed_view)
 
     def draw(self, context):
         self.layout.prop(self, "copy_folder")
-        self.layout.prop(self, "team_sides")
+        for setting in ("team_sides", "max_multiplayer_size", "soccar_field"):
+            self.layout.prop(self, setting)
 
 
 class RLMM_SceneSettings(bpy.types.PropertyGroup):

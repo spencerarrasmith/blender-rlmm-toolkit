@@ -70,16 +70,10 @@ def _draw():
     gpu.state.blend_set('NONE')
 
 
-def _draw_setting(self, context):
-    self.layout.prop(context.preferences.addons[base_package].preferences, "team_sides")
-
-
 def register():
     global _drawing
     _drawing = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_VIEW')
-    bpy.types.VIEW3D_PT_overlay_guides.append(_draw_setting)
 
 
 def unregister():
-    bpy.types.VIEW3D_PT_overlay_guides.remove(_draw_setting)
     bpy.types.SpaceView3D.draw_handler_remove(_drawing, 'WINDOW')
