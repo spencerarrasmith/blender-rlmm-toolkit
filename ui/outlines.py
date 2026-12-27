@@ -11,7 +11,7 @@ from gpu_extras.batch import batch_for_shader
 from .. import __package__ as base_package
 from ..objects.add import ASSET_LIBRARY
 
-OUTLINES = {"max_multiplayer_size": "Max Size", "soccar_field": "Soccar Floor"}        # setting: object
+OUTLINES = {"max_multiplayer_size": "Max Size", "soccar_field": "Soccar"}        # setting: object
 
 _LINE_WIDTH = 1.0
 
