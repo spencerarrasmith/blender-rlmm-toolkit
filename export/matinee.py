@@ -229,8 +229,8 @@ def _can_move(item):
 
 def animations(context, wanted, bodies, scale, identifier):
     """{(track, relative): udk.Animation} and warnings, for a set of such pairs.
-    bodies: {object: (its matrix, [what it is in the map])}. identifier: makes a name from text
-    that isn't in a set of others yet."""
+    bodies: {object: [(a copy's matrix, its place in the object or None, [what it is in the map])]}.
+    identifier: makes a name from text that isn't in a set of others yet."""
     scene, made, warnings = context.scene, {}, []
     spans = {name: found for name in sorted({name for name, _ in wanted}) if (found := span(scene, name))}
     if not spans:
@@ -246,7 +246,8 @@ def animations(context, wanted, bodies, scale, identifier):
             times = np.array([seconds(scene, frame - first) for frame in frames])
             moving = [obj for obj, matrices in played.items()
                       if np.ptp(np.array(matrices), axis=0).max() > SAME]
-            still = {obj.name for obj in moving if not any(map(_can_move, bodies[obj][1]))}
+            still = {obj.name for obj in moving if not any(
+                _can_move(item) for *_, items in bodies[obj] for item in items)}
             if still:
                 warnings.append(f"The track {name} moves what can't move in the game, such as StaticMeshActors: "
                                 + ", ".join(sorted(still)))
@@ -257,12 +258,12 @@ def animations(context, wanted, bodies, scale, identifier):
             for relative in (relative for track, relative in sorted(wanted) if track == name):
                 animation = made[name, relative] = udk.Animation(float(times[-1]), relative)
                 names = {"data"}                              # another connector of a Matinee
-                for obj in moving:
-                    placed, items = bodies[obj]
+                for obj, (placed, place, items) in ((obj, body) for obj in moving for body in bodies[obj]):
                     items = [item for item in items if _can_move(item)]
                     if items:                                   # the parts of a mesh that was split move as one
+                        path = [matrix @ place for matrix in played[obj]] if place else played[obj]
                         animation.groups.append(udk.AnimationGroup(identifier(obj.name, names), items, _keys(
-                            times, played[obj], placed, items[0], scale, relative)))
+                            times, path, placed, items[0], scale, relative)))
                     for item in items:
                         if isinstance(item, (udk.Point, udk.Volume)):
                             item.animated = True

@@ -28,7 +28,7 @@ from ..objects.settings import LOOKS
 from ..udk import classes as udk, package
 from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
                                POST_PROCESS_SWITCHES, TEXTURE)
-from . import collision, matinee, textures
+from . import collision, copies, matinee, textures
 from .progress import Progress
 
 UNITS_PER_METER = 100.0
@@ -817,24 +817,50 @@ def _estimate(depsgraph, within_limits, options):
     return reading, writing
 
 
+def _instances(depsgraph, places):
+    """What's in the scene: (instance, its matrix, number of the copy, where that is in the object's own space).
+    places: {object: [the Matrix of each of its copies]}, for those that have any. The last value is None for others."""
+    made = {}                                                   # {object: how many of its instances there were}
+    for instance in depsgraph.object_instances:
+        obj, matrix = instance.object.original, instance.matrix_world.copy()
+        own = instance.is_instance and instance.parent.original == obj          # made by geometry nodes
+        if own and obj.get(TYPE_KEY):                           # its places are known already
+            continue
+        if own:
+            made[obj] = made.get(obj, 0) + 1
+            yield instance, matrix, made[obj] - 1, instance.parent.matrix_world.inverted_safe() @ matrix
+        elif obj in places:
+            for number, place in enumerate(places[obj]):
+                yield instance, matrix @ place, number, place
+        else:
+            yield instance, matrix, 0, None
+
+
 def scene_to_map(context, name, options=Options(), progress=Progress()):
     """Everything visible in the view layer that the options ask for. Returns (udk.Map, warnings)."""
-    components, within_limits = options.components, _within_limits(context, options)
     for obj in context.objects_in_mode:
         obj.update_from_editmode()
+    with copies.found(context, archetypes.objects_in(context.scene)) as (places, warnings):
+        return _to_map(context, name, options, progress, places, warnings)
+
+
+def _to_map(context, name, options, progress, places, warnings):
+    components, within_limits = options.components, _within_limits(context, options)
     materials.apply_choices()
     physical_materials.upgrade()
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
-    actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
+    actors, lights, spawns, pylons, goals, boosts, volumes = [], [], [], [], [], [], []
     cameras, captures, fogs, emitters = [], [], [], []
     tiles_made = []                     # (udk.MeshActor, size, object, what it's an instance of)
     placed = {}                         # {object: what it is in the map}, for Kismet
-    bodies = {}                         # {object: (its matrix, all that it is in the map)}, for Matinees
+    repeats = {}                        # {object: what its other copies are in the map}, if modifiers made some
+    bodies = {}                         # {object: [(matrix, place in the object, all that a copy is in the map)]}
     floor_actors = []                   # what cars drive on when a tile is gone
     kactors = []                        # (udk.MeshActor, the one it follows): the collision of InterpActors
     spare = set()                       # the ids of points that are only exported if a goal needs them
-    points, goal_objects = {}, []       # points by the object and, if that is an instance, what it comes from
+    points, goal_objects = {}, []       # points by what the object is an instance of, itself, and which copy
+    spots = {}                          # {the same: its matrix}
     shared, taken = {}, {"theworld", "brush", "archetypes"}
     surfaces = {None: None}             # {physical material: udk.Surface}
     looks = _Materials(taken, options, progress)
@@ -845,8 +871,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
     depsgraph = context.evaluated_depsgraph_get()
     reading, writing = _estimate(depsgraph, within_limits, options)
     progress.stage("Reading objects", reading / (reading + writing or 1.0), reading)
-    for instance in depsgraph.object_instances:
-        obj, matrix = instance.object, instance.matrix_world.copy()
+    for instance, matrix, number, place in _instances(depsgraph, places):
+        obj = instance.object
         if not instance.show_self or (instance.parent if instance.is_instance else obj).original in not_in_level:
             continue
         if collision.is_collision(obj.original):                # comes with the mesh it's for
@@ -860,6 +886,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
         turn = matrix.to_3x3()
         settings = obj.original.rlmm
         source = instance.parent.original if instance.is_instance else None
+        if source == obj.original:                              # geometry nodes made it, so it's still the object
+            source = None
         if (physical := settings.physical_material) not in surfaces:
             surfaces[physical] = _surface(physical, taken)
             if not physical.ak_switch_value.isascii():
@@ -877,7 +905,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
                                     tuple(v * scale for v in settings.field_size),
                                     tuple(v * scale for v in settings.field_extent)))
         elif marker in (POINT_IN_SPACE, PATH_NODE):
-            point = points[source, obj.original] = _point(matrix.translation, turn, scale)
+            point = points[source, obj.original, number] = _point(matrix.translation, turn, scale)
+            spots[source, obj.original, number] = matrix
             point.moves = marker == PATH_NODE
             if not wanted:
                 spare.add(id(point))
@@ -888,7 +917,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             if _sheared(turn) and (marker not in VOLUMES or _is_box(obj)):
                 warnings.append(f"{obj.name}: can't be slanted, exported straight")
             if marker == GOAL:
-                goal_objects.append((obj.original, matrix, source))         # until all points are known
+                goal_objects.append((obj.original, matrix, source, number, place))      # until all points are known
                 if not _is_box(obj):
                     warnings.append(f"{obj.name}: goals are always boxes, exported as the box around it")
             elif marker in VOLUMES:
@@ -928,6 +957,9 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             solid = "heavy" if follow else "convex" if marker else ""
             shape = settings.kactor_collision if follow else 'UCX'
             owner = None if marker or shape != 'UCX' else pairs.owner(obj.original)
+            # With instances of the mesh and of its collision, the first one gets all of that
+            together = bool(owner and place and pairs.is_arranged(owner))
+            bare = together and number > 0
             _, rotation, size = matrix.decompose()
             straight = min(size) > 1e-6 and all(
                 abs(a - b) < 1e-4 * max(size) for made, row in
@@ -939,7 +971,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
                     if max(size) - min(size) > 1e-4 * max(size):
                         stretch, size = tuple(size), Vector((1, 1, 1))
                     size = Vector((size.x,) * 3)
-                key = obj.data.as_pointer(), solid, owner, shape, stretch
+                key = obj.data.as_pointer(), solid, owner, shape, stretch, bare
                 if key not in shared:
                     shared[key] = _meshes(obj, Matrix.Diagonal((*(stretch or (1, 1, 1)), 1)), scale,
                                           obj.data.name, taken)
@@ -959,8 +991,10 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
                     continue
                 if owner:
                     # If the mesh had to be split, the first part has all of it
-                    mesh.hulls = [] if i else pairs.shapes(owner, Matrix() if straight else matrix)
-                    mesh.solid = not i
+                    mesh.solid = not i and not bare
+                    if mesh.solid:
+                        mesh.hulls = pairs.shapes(owner, Matrix() if straight else matrix,
+                                                  place if together else Matrix())
                 elif shape == 'SPHERE':
                     mesh.solid = not i                          # the same goes for this
                     if mesh.solid:
@@ -986,7 +1020,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
                 tiles_made += [(actor, max(size), obj.original, source) for actor in made]
                 if settings.tile_car_collision:
                     # Its own copy, because the tile's is only as solid as its convex shape
-                    floors = shared.setdefault((key if straight else obj.name, "floor"), [
+                    kept = key if straight else (obj.name, *map(tuple, turn))
+                    floors = shared.setdefault((kept, "floor"), [
                         replace(mesh, name=_identifier(f"{mesh.name}_CarCollision", taken), hulls=[])
                         for mesh, _ in meshes])
                     x, y, z = placing[2] if straight else (1.0, 1.0, 1.0)
@@ -996,16 +1031,26 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
                         channel="RBCC_VehicleBlocker") for mesh in floors]
         if not source:
             made = [item for items, count in zip(before, counts) for item in items[count:]]
-            made += [points[None, obj.original]] if marker in (POINT_IN_SPACE, PATH_NODE) else []
+            made += [points[None, obj.original, number]] if marker in (POINT_IN_SPACE, PATH_NODE) else []
             if made:
-                placed[obj.original] = made[0]
-                bodies[obj.original] = matrix, made
+                if obj.original in placed:
+                    repeats.setdefault(obj.original, []).append(made[0])
+                placed.setdefault(obj.original, made[0])
+                bodies.setdefault(obj.original, []).append((matrix, place, made))
 
-    made_points, used = [], {}
-    for obj, matrix, source in goal_objects:
+    made_points, moved, used = [], {}, {}
+    for obj, matrix, source, number, place in goal_objects:
         chosen = []
         for target in (obj.rlmm.goal_orientation, obj.rlmm.goal_direction):
-            point = target and (points.get((source, target)) or points.get((None, target)))
+            keys = [(origin, target, copy) for origin in (source, None) for copy in (number, 0)]
+            key = next((key for key in keys if key in points), None)
+            point = points.get(key)
+            if point and place and key[2] == 0 and place != Matrix():           # each copy has its own, moved along
+                if (key, obj, source, number) not in moved:
+                    spot = matrix @ (matrix @ place.inverted_safe()).inverted_safe() @ spots[key]
+                    moved[key, obj, source, number] = _point(spot.translation, spot.to_3x3(), scale)
+                    made_points.append(moved[key, obj, source, number])
+                point = moved[key, obj, source, number]
             if target and not point:
                 warnings.append(f"{obj.name}: its {target.name} is hidden or deleted, used the middle of the front")
             if point and used.setdefault(id(point), obj) != obj:
@@ -1014,11 +1059,14 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
         goal, new_points = _goal(obj.evaluated_get(depsgraph), matrix, scale, *chosen)
         goals.append(goal)
         if not source:
-            placed[obj] = goal
+            if obj in placed:
+                repeats.setdefault(obj, []).append(goal)
+            placed.setdefault(obj, goal)
         made_points += new_points
 
     spare -= {id(point) for goal in goals for point in (goal.orientation, goal.direction)}
     placed = {obj: item for obj, item in placed.items() if id(item) not in spare}
+    repeats = {id(placed[obj]): items for obj, items in repeats.items() if obj in placed}
 
     in_package = {}                     # {object: udk.Ball or udk.MeshAsset}
     if "archetypes" in components:
@@ -1047,7 +1095,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
         bodies = {obj: body for obj, body in bodies.items() if obj in placed}
         animations, matinee_warnings = matinee.animations(context, kismet.tracks(), bodies, scale, _identifier)
         warnings += matinee_warnings
-    nodes, kismet_warnings = kismet.to_udk(placed, kactors, "kismet" in components, in_package, animations)
+    nodes, kismet_warnings = kismet.to_udk(
+        placed, kactors, "kismet" in components, in_package, animations, repeats)
     warnings += kismet_warnings
     if playable and "meshes" in components and not any(
             actor.kind == "StaticMeshActor" for actor in (*actors, *floor_actors)):

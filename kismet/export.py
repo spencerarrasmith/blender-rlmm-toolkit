@@ -23,7 +23,8 @@ def _package(cls):
 class _Export:
     """Turns the nodes of trees into udk.KismetNodes."""
 
-    def __init__(self, placed, animations=None):
+    def __init__(self, placed, animations=None, repeats=None):
+        self.repeats = repeats or {}                            # {id of something in the map: its other copies}
         self.placed, self.missing, self.unusable, self.still = placed, set(), set(), set()
         self.animations = animations or {}                         # {what MatineeNode.animation says: Animation}
         self.used = set()                                       # the objects that it refers to
@@ -149,6 +150,7 @@ class _Export:
             events = [s for s in node.inputs if s.bl_idname == RLMM_KismetEvent.__name__]
             item.events = [(socket.name, [made[start.node] for start in sources(socket)]) for socket in events]
 
+        more += self.repeat(list(made.values()))
         for node, item in made.items():
             if isinstance(node, MatineeNode):
                 below += 300
@@ -156,6 +158,25 @@ class _Export:
             if isinstance(node, SequenceNode) and node.sequence:
                 self.sequence(item, self.tree(node.sequence), node.sequence.name)
         return [*made.values(), *starts.values(), *more]
+
+    def repeat(self, nodes):
+        """Events and variables once more for each other copy of their object. Returns the new nodes."""
+        more = []
+        for node in nodes:
+            setting = next((s for s in node.settings if s[0] in ("ObjValue", "Originator")
+                            and id(s[2]) in self.repeats), None)
+            if not setting:
+                continue
+            x, y = node.location
+            again = [replace(node, location=(x + 20 * i, y + 20 * i), settings=[
+                (*s[:2], actor) if s is setting else s for s in node.settings])
+                for i, actor in enumerate(self.repeats[id(setting[2])], 1)]
+            for other in nodes:
+                for links in (*(variable.links for variable in other.variables), *(found for _, found in other.events)):
+                    if any(link is node for link in links):
+                        links += again
+            more += again
+        return more
 
     def animate(self, node, item, y):
         """Give a Matinee its animation. Returns the nodes that this takes."""
@@ -310,11 +331,11 @@ def tracks():
             if isinstance(node, MatineeNode) and node.track}
 
 
-def to_udk(placed, followers=(), own=True, archetypes=(), animations=None):
+def to_udk(placed, followers=(), own=True, archetypes=(), animations=None, repeats=None):
     """All of the file's Kismet as (udk.KismetNodes, warnings). `placed`: {object: what it is in the map}.
     followers: (what moves, where to) of things that should keep up with others. own: whether to include the trees.
     archetypes: objects that stand for one. At least one variable has to refer to each.
-    animations: what matinee.animations() returns.
+    animations: what matinee.animations() returns. repeats: {id of something in the map: its other copies}.
 
     A map has one main sequence. With several trees, that is the one called Main_Sequence, or an empty one, and the
     others become sequences in it."""
@@ -323,7 +344,7 @@ def to_udk(placed, followers=(), own=True, archetypes=(), animations=None):
     trees = [tree for tree in bpy.data.node_groups if tree.bl_idname == TREE and tree.nodes and own]
     nested = {node.sequence for tree in trees for node in tree.nodes if isinstance(node, SequenceNode)}
     trees = [tree for tree in trees if tree not in nested]
-    export, nodes = _Export(placed, animations), []
+    export, nodes = _Export(placed, animations, repeats), []
     for tree in trees:
         inside = export.tree(tree)
         if len(trees) == 1 or tree.name == "Main_Sequence":

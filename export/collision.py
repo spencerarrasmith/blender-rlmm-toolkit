@@ -10,6 +10,7 @@ import re
 import bmesh
 import bpy
 import numpy as np
+from mathutils import Matrix
 
 from ..objects.add import TYPE_KEY
 
@@ -78,10 +79,18 @@ def geometry(mesh):
     return np.array([mesh.vertices[i].co for i in used]).reshape(-1, 3), [[index[i] for i in p] for p in polygons]
 
 
-def _pieces(points, polygons):
-    """The same for each separate piece. Corners in the same place count as joined."""
+def _convex_pieces(points, polygons):
+    """The same for each separate piece. If that leaves shapes that aren't convex, corners in the same place count as
+    joined, too."""
+    pieces = list(_pieces(points, polygons, range(len(points))))
+    if all(len(faces) > 3 and is_convex(corners, faces) for corners, faces in pieces):
+        return pieces
     _, same = np.unique(np.round(points, 5), axis=0, return_inverse=True)
-    same = same.ravel().tolist()
+    return list(_pieces(points, polygons, same.ravel().tolist()))
+
+
+def _pieces(points, polygons, same):
+    """same: a number for each point, equal for those that count as joined."""
     group = list(range(len(same)))
 
     def root(i):
@@ -147,20 +156,39 @@ class Pairs:
         """The object whose collision this one has: its own, or that of another one with the same mesh."""
         return obj if obj in self.found else self.by_mesh.get(obj.data)
 
-    def shapes(self, owner, matrix):
+    def is_arranged(self, owner):
+        """Whether modifiers make several of its shapes. Then these are for all of its instances together."""
+        return any(modifier.show_viewport and modifier.type in {'ARRAY', 'NODES'}
+                   for obj in self.found[owner] for modifier in obj.modifiers)
+
+    def _geometry(self, obj):
+        """geometry() of the object as its modifiers leave it, with the instances that geometry nodes make."""
+        evaluated = obj.evaluated_get(self.depsgraph)
+        points, polygons = geometry(evaluated.to_mesh())
+        evaluated.to_mesh_clear()
+        if any(modifier.type == 'NODES' for modifier in obj.modifiers):
+            for instance in self.depsgraph.object_instances:
+                if not instance.is_instance or not obj == instance.parent.original == instance.object.original:
+                    continue
+                more, sides = geometry(instance.object.data)
+                place = np.array(instance.parent.matrix_world.inverted_safe() @ instance.matrix_world)
+                polygons = [*polygons, *([i + len(points) for i in side] for side in sides)]
+                points = np.concatenate([points, more @ place[:3, :3].T + place[:3, 3]])
+        return points, polygons
+
+    def shapes(self, owner, matrix, place=Matrix()):
         """The convex shapes for an owner, in Unreal's units and axes: [(vertices, triangles)]. `matrix` is what its
-        mesh is exported with."""
+        mesh is exported with, `place` where the mesh is in the object's own space."""
         result = []
         for obj in self.found[owner]:
-            evaluated = obj.evaluated_get(self.depsgraph)
-            points, polygons = geometry(evaluated.to_mesh())
-            evaluated.to_mesh_clear()
+            points, polygons = self._geometry(obj)
             if not polygons:
                 self.warnings.append(f"{obj.name}: has no faces, left out")
                 continue
-            total = np.array(matrix.to_3x3().to_4x4() @ owner.matrix_world.inverted_safe() @ obj.matrix_world)
+            total = np.array(matrix.to_3x3().to_4x4() @ place.inverted_safe() @
+                             owner.matrix_world.inverted_safe() @ obj.matrix_world)
             points = (points @ total[:3, :3].T + total[:3, 3]) * (self.scale, -self.scale, self.scale)
-            for corners, faces in _pieces(points, polygons):
+            for corners, faces in _convex_pieces(points, polygons):
                 if not is_convex(corners, faces):
                     self.warnings.append(f"{obj.name}: collision has to be convex, exported as the convex shape around "
                                          "each piece")
