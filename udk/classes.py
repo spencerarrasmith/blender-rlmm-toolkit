@@ -174,6 +174,24 @@ class CubeCapture:
 
 
 @dataclass
+class Fog:
+    """An ExponentialHeightFog. It covers the whole map, and gets thicker below its own height."""
+    location: tuple
+    enabled: bool = True
+    density: float = 0.02
+    falloff: float = 0.2                # how fast it thins out with height
+    max_opacity: float = 1.0
+    start_distance: float = 0.0         # from the camera
+    # The second color is for the direction of the dominant directional light, or up without one. The angle is how
+    # far from there both have the same share, in degrees
+    angle: float = 45.0
+    opposite_brightness: float = 0.2
+    opposite_color: tuple = (177, 208, 255)
+    brightness: float = 1.0
+    color: tuple = (245, 212, 41)
+
+
+@dataclass
 class Goal:
     location: tuple                     # center of the box a ball has to be in to score
     rotation: tuple
@@ -345,5 +363,6 @@ class Map:
     levels: list = field(default_factory=list)          # StreamedLevels
     cameras: list = field(default_factory=list)
     captures: list = field(default_factory=list)        # CubeCaptures
+    fogs: list = field(default_factory=list)
     balls: list = field(default_factory=list)
     assets: list = field(default_factory=list)          # MeshAssets

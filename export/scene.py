@@ -21,7 +21,7 @@ from .. import __package__ as base_package
 from ..kismet import export as kismet
 from ..objects import archetypes, materials, physical_materials, tiles
 from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
-                           DYNAMIC_TRIGGER_VOLUME, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
+                           DYNAMIC_TRIGGER_VOLUME, FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PATH_NODE, PLAYER_SPAWN,
                            POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME,
                            TYPE_KEY)
 from ..objects.settings import LOOKS
@@ -57,7 +57,7 @@ COMPONENTS = [
     ("boosts", "Boosts", 'MESH_CAPSULE', "Boost Pads and Boost Pills"),
     ("volumes", "Volumes", 'MOD_WIREFRAME', "Goals, with the points they refer to, and all other volumes"),
     ("logic", "Logic", 'EMPTY_SINGLE_ARROW', "Points In Space and Dynamic PathNodes"),
-    ("lights", "Lights", 'LIGHT', "Lights and SwagLights"),
+    ("lights", "Lights", 'LIGHT', "Lights, SwagLights and Fog"),
     ("cameras", "Cameras", 'CAMERA_DATA', "CameraActors and SceneCaptureCubeMapActors"),
     ("kismet", "Kismet", 'NODETREE', "The Kismet trees. What Generate KActor needs is part of Actors"),
     ("archetypes", "Archetypes", 'SPHERE', "What's in the collection Archetypes, and a variable in the "
@@ -454,6 +454,14 @@ def _camera(obj, matrix, scale, scene):
         math.degrees(2 * math.atan2(width / 2, -corners[0].z)) if obj.data.type == 'PERSP' else 90.0)
 
 
+def _fog(settings, location, scale):
+    return udk.Fog(
+        tuple(location), settings.fog_enabled, settings.fog_density, settings.fog_falloff, settings.fog_max_opacity,
+        settings.fog_start_distance * scale, round(math.degrees(settings.fog_angle), 4),
+        settings.fog_opposite_brightness, _color(settings.fog_opposite_color),
+        settings.fog_brightness, _color(settings.fog_color))
+
+
 def _cube_capture(obj, location, scale):
     settings = obj.original.rlmm
     chain = settings.capture_post_process
@@ -752,7 +760,8 @@ def _component(obj, marker):
     if marker:
         return "gameplay" if marker in (PLAYER_SPAWN, PYLON) else "boosts" if marker in BOOSTS else \
             "volumes" if marker in (GOAL, *VOLUMES) else {
-                POINT_IN_SPACE: "logic", PATH_NODE: "logic", SWAG_LIGHT: "lights", CUBE_CAPTURE: "cameras",
+                POINT_IN_SPACE: "logic", PATH_NODE: "logic", SWAG_LIGHT: "lights", FOG: "lights",
+                CUBE_CAPTURE: "cameras",
                 DROPSHOT_TILE: "actors"}.get(marker)
     if obj.type == 'MESH':                                      # curves, text and such come up as meshes too
         return "actors" if obj.original.rlmm.actor_type in {'InterpActor', 'CarDemoActor_TA'} else "meshes"
@@ -819,7 +828,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
     units = context.scene.unit_settings
     scale = UNITS_PER_METER * (units.scale_length if units.system != 'NONE' else 1.0)
     actors, lights, spawns, pylons, goals, boosts, volumes, warnings = [], [], [], [], [], [], [], []
-    cameras, captures = [], []
+    cameras, captures, fogs = [], [], []
     tiles_made = []                     # (udk.MeshActor, size, object, what it's an instance of)
     placed = {}                         # {object: what it is in the map}, for Kismet
     bodies = {}                         # {object: (its matrix, all that it is in the map)}, for Matinees
@@ -857,7 +866,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             if not physical.ak_switch_value.isascii():
                 warnings.append(f"{physical.name}: an Ak Switch Value can only have plain letters, left out")
         surface = surfaces[physical]
-        before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures
+        before = spawns, pylons, boosts, lights, volumes, actors, cameras, captures, fogs
         counts = [len(items) for items in before]
         if marker == PLAYER_SPAWN:                              # the car's nose points along -Y
             spawns.append(udk.Spawn(
@@ -894,6 +903,8 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
             lights += _swag_light(obj, matrix, scale)
         elif marker == CUBE_CAPTURE:
             captures.append(_cube_capture(obj, location, scale))
+        elif marker == FOG:
+            fogs.append(_fog(settings, location, scale))
         elif obj.type == 'CAMERA':
             if settings.camera_actor:
                 cameras.append(_camera(obj, matrix, scale, context.scene))
@@ -1053,7 +1064,7 @@ def scene_to_map(context, name, options=Options(), progress=Progress()):
     balls, assets = ([item for item in in_package.values() if isinstance(item, kind)]
                      for kind in (udk.Ball, udk.MeshAsset))
     return udk.Map(name, pylons[0] if pylons else None, spawns, actors, lights, all_points, goals, boosts,
-                   world_settings, volumes, nodes, levels, cameras, captures, balls, assets), warnings
+                   world_settings, volumes, nodes, levels, cameras, captures, fogs, balls, assets), warnings
 
 
 def last_export(scene):

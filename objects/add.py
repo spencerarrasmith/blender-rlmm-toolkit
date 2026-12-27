@@ -28,6 +28,7 @@ BOOST_PAD = "BOOST_PAD"
 BOOST_PILL = "BOOST_PILL"
 SWAG_LIGHT = "SWAG_LIGHT"
 CUBE_CAPTURE = "CUBE_CAPTURE"
+FOG = "FOG"
 BLOCKING_VOLUME = "BLOCKING_VOLUME"
 DYNAMIC_TRIGGER_VOLUME = "DYNAMIC_TRIGGER_VOLUME"
 FORCE_VOLUME = "FORCE_VOLUME"
@@ -56,7 +57,7 @@ def _asset_mesh(asset, dummy_asset=None):
         obj = wanted.objects[0]
         mesh = obj.data
         mesh.name = name
-        mesh.transform(Matrix.Diagonal((*obj.scale, 1.0)))
+        mesh.transform(Matrix.LocRotScale(obj.location, None, obj.scale))       # so its place in that file counts
         mesh.use_fake_user = False      # so it goes away with the last object that uses it
         bpy.data.objects.remove(obj)
         if dummy_asset:
@@ -311,6 +312,13 @@ class RLMM_OT_add_cube_capture(_AddMarker, bpy.types.Operator):
         return _cube_capture_mesh()
 
 
+class RLMM_OT_add_fog(_AddMarker, bpy.types.Operator):
+    """Exponential height fog for the whole map"""
+    bl_idname = "rlmm.add_fog"
+    bl_label = "Fog"
+    marker_type = FOG
+
+
 class RLMM_OT_add_camera(AddObjectHelper, bpy.types.Operator):
     """Viewpoint upon map load"""
     bl_idname = "rlmm.add_camera"
@@ -441,7 +449,8 @@ _submenus = [
            (RLMM_OT_add_path_node, 'DECORATE_KEYFRAME')), 'NODETREE'),
     (_menu("RLMM_MT_add_volume", "Volume", *VOLUMES), 'CUBE'),
     (_menu("RLMM_MT_add_visual", "Visual", (RLMM_OT_add_swag_light, 'LIGHT_SUN'),
-           (RLMM_OT_add_cube_capture, 'MATSPHERE'), (RLMM_OT_add_camera, 'CAMERA_DATA')), 'HIDE_OFF'),
+           (RLMM_OT_add_cube_capture, 'MATSPHERE'), (RLMM_OT_add_camera, 'CAMERA_DATA'),
+           (RLMM_OT_add_fog, 'OUTLINER_DATA_VOLUME')), 'HIDE_OFF'),
     (_menu("RLMM_MT_add_actor", "Actor", *ACTORS), 'OBJECT_DATA')]
 
 
@@ -462,7 +471,7 @@ def _draw_menu(self, context):
 _classes = (RLMM_OT_add_player_spawn, RLMM_OT_add_pylon, RLMM_OT_add_goal, RLMM_OT_add_point_in_space,
             RLMM_OT_add_path_node,
             RLMM_OT_add_boost_pad, RLMM_OT_add_boost_pill, RLMM_OT_add_swag_light,
-            RLMM_OT_add_cube_capture, RLMM_OT_add_camera,
+            RLMM_OT_add_cube_capture, RLMM_OT_add_camera, RLMM_OT_add_fog,
             RLMM_OT_add_blocking_volume, RLMM_OT_add_dynamic_trigger_volume, RLMM_OT_add_force_volume,
             RLMM_OT_add_gravity_volume, RLMM_OT_add_post_process_volume, RLMM_OT_add_trigger_volume,
             RLMM_OT_add_interp_actor, RLMM_OT_add_car_demo_actor, RLMM_OT_add_dropshot_tile,

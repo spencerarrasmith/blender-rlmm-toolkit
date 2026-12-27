@@ -6,6 +6,7 @@ from ..export.collision import MESH_TYPES, PREFIX, has_shapes
 from ..export.scene import LIGHT_KINDS, lighting_names
 from ..objects import physical_materials
 from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
+                           FOG,
                            FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PLAYER_SPAWN, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT,
                            TYPE_KEY)
 from ..objects.settings import LOOKS
@@ -75,6 +76,21 @@ def _draw_cube_capture(layout, settings):
     layout.prop(settings, "capture_far_plane")
 
 
+def _draw_fog(layout, settings):
+    layout.prop(settings, "fog_enabled")
+    for name in ("density", "falloff", "max_opacity", "start_distance", "angle"):
+        layout.prop(settings, "fog_" + name)
+    for title, name in (("Opposite Light", "fog_opposite_"), ("Light Inscattering", "fog_")):
+        split = layout.split(factor=0.4)
+        label = split.row()
+        label.alignment = 'RIGHT'
+        label.label(text=title)
+        row = split.row(align=True)
+        row.use_property_split = False
+        row.prop(settings, name + "brightness", text="")
+        row.prop(settings, name + "color", text="")
+
+
 def _draw_camera(layout, settings):
     layout.prop(settings, "camera_actor")
 
@@ -115,7 +131,7 @@ def _draw_post_process_volume(layout, settings):
 
 
 def _draw_dropshot_tile(layout, settings):
-    layout.prop(settings, "tile_team")
+    _draw_team(layout, settings, "tile_owner", "tile_team")
     layout.prop(settings, "tile_max_damage")
     layout.prop(settings, "tile_car_collision")
     tile_neighbors.draw_list(layout, settings)
@@ -209,6 +225,7 @@ _MARKER_SECTIONS = {
     BOOST_PILL: [("Boost Pill", _draw_boost_pill)],
     SWAG_LIGHT: [("SwagLight", _draw_swag_light), *_LIGHT_SECTIONS],
     CUBE_CAPTURE: [("SceneCaptureCubeMapActor", _draw_cube_capture)],
+    FOG: [("Fog", _draw_fog)],
     BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume), ("Physical Material", _draw_physical_material)],
     DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],

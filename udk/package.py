@@ -610,6 +610,33 @@ def _cube_captures(p, level, captures):
     return actors
 
 
+def _fogs(p, level, fogs):
+    kind, actors = "ExponentialHeightFog", []
+    for i, fog in enumerate(fogs):
+        actors.append(p.export(p.class_("Engine", kind), level, f"{kind}_{i}", ACTOR))
+        component = p.export(p.class_("Engine", kind + "Component"), actors[-1], f"{kind}Component_{i}", INNER,
+                             p.default("Engine", kind, kind + "Component", "HeightFogComponent0"))
+
+        def number(name, value, default):
+            return [p.float(name, value)] if abs(value - default) > 1e-6 else []
+
+        def color(name, value, default):
+            return [p.struct(name, "Color", bytes([*reversed(value), 0]))] if tuple(value) != default else []
+
+        p.fill_component(component, [
+            *([] if fog.enabled else [p.bool("bEnabled", False)]), p.float("FogHeight", fog.location[2]),
+            *number("FogDensity", fog.density, 0.02), *number("FogHeightFalloff", fog.falloff, 0.2),
+            *number("FogMaxOpacity", fog.max_opacity, 1.0), *number("StartDistance", fog.start_distance, 0.0),
+            *number("LightTerminatorAngle", fog.angle, 45.0),
+            *number("OppositeLightBrightness", fog.opposite_brightness, 0.2),
+            *color("OppositeLightColor", fog.opposite_color, (177, 208, 255)),
+            *number("LightInscatteringBrightness", fog.brightness, 1.0),
+            *color("LightInscatteringColor", fog.color, (245, 212, 41))])
+        p.fill_actor(actors[-1], [p.object("Component", component), p.vector("Location", fog.location),
+                                  p.name_("Tag", kind)])
+    return actors
+
+
 def _world_look(p, world):
     """What the map has instead of the defaults of PostProcessSettings."""
     white = 1.0, 1.0, 1.0
@@ -1268,6 +1295,7 @@ def write_map(m, wrote=lambda mesh: None):
     volumes, fill_volumes = _volumes(p, level, m.volumes, len(m.goals), physical_material)
 
     cameras, captures = _cameras(p, level, m.cameras), _cube_captures(p, level, m.captures)
+    fogs = _fogs(p, level, m.fogs)
     balls, assets = _balls(p, m.balls, materials), _mesh_assets(p, m.assets, materials)
     levels = _streamed_levels(p, world, m.levels)
     world_settings = m.world
@@ -1290,7 +1318,7 @@ def write_map(m, wrote=lambda mesh: None):
     placed = {id(item): ref for items, refs in (
         (m.spawns, spawns), ([m.pylon] if pylon else [], [pylon]), (m.lights, lights), (m.actors, mesh_actors),
         (m.points, points), (m.goals, goals), (m.boosts, boosts[0::3]), (m.volumes, volumes),
-        (m.cameras, cameras), (m.captures, captures),
+        (m.cameras, cameras), (m.captures, captures), (m.fogs, fogs),
         (m.balls, balls), (m.assets, assets))
         for item, ref in zip(items, refs)}
 
@@ -1304,7 +1332,7 @@ def write_map(m, wrote=lambda mesh: None):
     p.fill_object(sequence, [p.objects("SequenceObjects", nodes), p.float("DefaultViewZoom", 1.0)] if nodes else ())
     route = [ref for ref in chain if ref] or [0]
     actors = [info, brush, *spawns, *([pylon] if pylon else []), *points, *goals, *volumes, *boosts, *lights,
-              *cameras, *captures, *mesh_actors]                        # the first two have fixed places
+              *cameras, *captures, *fogs, *mesh_actors]                 # the first two have fixed places
     p.fill_object(level, native=b"".join([
         pack(f"<{len(actors) + 2}i", level, len(actors), *actors),
         _fstring("unreal"), _fstring(""), _fstring(m.name), _fstring(""), pack("<3i", 0, 7777, 1),      # URL

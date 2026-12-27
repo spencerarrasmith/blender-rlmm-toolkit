@@ -368,6 +368,34 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     capture_far_plane: FloatProperty(
         name="Far Plane", description="Cull all further geometry",
         subtype='DISTANCE', unit='LENGTH', min=0.0, default=10000.0)
+    # Fog
+    fog_enabled: BoolProperty(
+        name="Enabled", description="Kismet can toggle this", default=True)
+    fog_density: FloatProperty(
+        name="Fog Density", description="Overall thickness", min=0.0, soft_max=2.0, precision=3, default=0.02)
+    fog_falloff: FloatProperty(
+        name="Fog Height Falloff", description="How fast fog thins out with height",
+        min=0.0, soft_max=2.0, precision=3, default=0.2)
+    fog_max_opacity: FloatProperty(
+        name="Fog Max Opacity", description="1 = Can completely hide distant objects", min=0.0, max=1.0, default=1.0)
+    fog_start_distance: FloatProperty(
+        name="Start Distance", description="Distance from the camera where fog starts",
+        subtype='DISTANCE', unit='LENGTH', min=0.0, default=0.0)
+    fog_angle: FloatProperty(
+        name="Light Terminator Angle", description="Angle from straight up where both colors mix evenly",
+        subtype='ANGLE', min=0.0, max=math.pi, default=math.pi / 4)
+    fog_opposite_brightness: FloatProperty(
+        name="Opposite Light Brightness", description="Brightness of the lower color",
+        min=0.0, soft_max=2.0, default=0.2)
+    fog_opposite_color: FloatVectorProperty(
+        name="Opposite Light Color", description="Fog color towards the horizon and below",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=[(value / 255) ** 2.2 for value in (177, 208, 255)])
+    fog_brightness: FloatProperty(
+        name="Light Inscattering Brightness", description="Brightness of the upper color",
+        min=0.0, soft_max=2.0, default=1.0)
+    fog_color: FloatVectorProperty(
+        name="Light Inscattering Color", description="Fog color towards the sky",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=[(value / 255) ** 2.2 for value in (245, 212, 41)])
     # Cameras
     camera_actor: BoolProperty(
         name="CameraActor", description="Default viewpoint on map load", default=False)
@@ -419,7 +447,8 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
         name="Cast Shadow", description="Cast any shadows", default=False)
     # Dropshot tiles
     tile_team: IntProperty(
-        name="Team Index", description="Team defending this tile", min=0, max=1, default=0)
+        name="Team Index", description="0 = Blue, 1 = Orange", min=0, soft_max=1, max=255, default=0)
+    tile_owner: _team("tile_team", "Team defending this tile")
     tile_max_damage: IntProperty(
         name="Max Damage", description="Number of hits to break tile", min=1, default=2)
     tile_car_collision: BoolProperty(
