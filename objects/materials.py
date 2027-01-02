@@ -243,8 +243,8 @@ def _add_dummy_color(tree):
     socket.description = "To tell materials apart in Blender. The game doesn't use it"
 
 
-def _add_group(parent):
-    tree = bpy.data.node_groups.new("." + parent, "ShaderNodeTree")
+def _add_group(parent, data=None):
+    tree = (data or bpy.data).node_groups.new("." + parent, "ShaderNodeTree")
     tree[GROUP_KEY] = parent
     tree.interface.new_socket("Surface", in_out='OUTPUT', socket_type="NodeSocketShader")
     for name, parameter in _parameters(parent).items():
@@ -274,8 +274,8 @@ def _complete_menu():
             tree.interface.new_socket(name, in_out='OUTPUT', socket_type="NodeSocketShader")
 
 
-def _find_group(name):
-    return next((tree for tree in bpy.data.node_groups if tree.get(GROUP_KEY) == name and not tree.library), None)
+def _find_group(name, data=None):
+    return next((tree for tree in (data or bpy.data).node_groups if tree.get(GROUP_KEY) == name and not tree.library), None)
 
 
 @bpy.app.handlers.persistent
@@ -293,7 +293,7 @@ def ensure_menu(*_):
         if material.library or OLD_DUMMY_KEY not in material:
             continue
         if _surface(material)[0] is None:
-            _make_dummy(material, material[OLD_DUMMY_KEY])
+            make_dummy(material, material[OLD_DUMMY_KEY])
         del material[OLD_DUMMY_KEY]
     apply_choices()
 
@@ -333,16 +333,18 @@ def _watch_menu(*_):
 
 # ------------------------------------------------------------------ the game's own materials
 
-def _make_dummy(material, reference):
-    """Give a material the Dummy Asset surface. `reference` is written as UDK does: Class'Path'."""
+def make_dummy(material, reference, data=None):
+    """Give a material the Dummy Asset surface, and return its node. `reference` is written as UDK does: Class'Path'.
+    `data`: where the material is, if not in the open file."""
     tree = material.node_tree
     output = tree.get_output_node('ALL') or tree.nodes.new("ShaderNodeOutputMaterial")
     node = tree.nodes.new("ShaderNodeGroup")
-    node.node_tree = _find_group(DUMMY) or _add_group(DUMMY)
+    node.node_tree = _find_group(DUMMY, data) or _add_group(DUMMY, data)
     node.label = DUMMY
     node.location = output.location.x - 200, output.location.y
     tree.links.new(node.outputs[0], output.inputs["Surface"])
     material.rlmm.dummy_asset = reference
+    return node
 
 
 def use_dummy(mesh, reference):
@@ -352,7 +354,7 @@ def use_dummy(mesh, reference):
     if material is None:
         material = bpy.data.materials.new(reference.strip("'").rpartition(".")[2])
         material.node_tree.nodes.clear()
-        _make_dummy(material, reference)
+        make_dummy(material, reference)
     own = mesh.materials[0] if mesh.materials else None
     mesh.materials.clear()
     mesh.materials.append(material)
@@ -475,7 +477,10 @@ class RLMM_PT_material(bpy.types.Panel):
         for image, names in self.images(context).items():
             row = self.layout.row()
             row.label(text=f"{', '.join(names)}: {image.name}", icon='IMAGE_DATA')
-            row.prop(image.rlmm, "no_mipmaps")
+            if parse_reference(image.rlmm.dummy_asset, "Texture2D"):
+                self.layout.label(text=image.rlmm.dummy_asset, icon='PACKAGE')      # the game has its own pixels
+            else:
+                row.prop(image.rlmm, "no_mipmaps")
 
 
 def _draw_dummy_asset(self, context):

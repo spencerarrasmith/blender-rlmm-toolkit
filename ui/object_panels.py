@@ -6,8 +6,8 @@ from ..export.collision import MESH_TYPES, PREFIX, has_shapes
 from ..export.scene import LIGHT_KINDS, lighting_names
 from ..objects import materials, physical_materials
 from ..objects.add import (BLOCKING_VOLUME, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE, DYNAMIC_TRIGGER_VOLUME,
-                           FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM, PLAYER_SPAWN, POST_PROCESS_VOLUME,
-                           PYLON, SWAG_LIGHT, TYPE_KEY)
+                           FOG, FORCE_VOLUME, GAME_MESH, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM, PLAYER_SPAWN,
+                           POST_PROCESS_VOLUME, PYLON, SKELETAL_MESH, SOUND, SWAG_LIGHT, TYPE_KEY)
 from ..objects.settings import LOOKS
 from ..udk.definitions import LIGHTING_CHANNELS
 from . import icons, tile_neighbors
@@ -97,6 +97,23 @@ def _draw_particle_system(layout, settings):
     column.prop(settings, "particle_system", text="", placeholder="ParticleSystem'Package.Group.Name'")
     if settings.particle_system and not materials.parse_reference(settings.particle_system, "ParticleSystem"):
         column.label(text="Not a full name like ParticleSystem'Package.Group.Name'", icon='ERROR')
+
+
+def _draw_game_mesh(layout, settings):
+    column = layout.column()
+    column.use_property_split = False
+    column.label(text="Asset:")
+    column.prop(settings, "dummy_asset", text="", placeholder="StaticMesh'Package.Group.Name'")
+    if not materials.parse_reference(settings.dummy_asset, "StaticMesh"):
+        column.label(text="Not a full name like StaticMesh'Package.Group.Name'", icon='ERROR')
+
+
+def _draw_not_exported(layout, settings):
+    column = layout.column()
+    column.use_property_split = False
+    column.label(text="Asset:")
+    column.prop(settings, "dummy_asset", text="")
+    column.label(text="Can't be exported yet", icon='INFO')
 
 
 def _draw_camera(layout, settings):
@@ -235,6 +252,8 @@ _MARKER_SECTIONS = {
     CUBE_CAPTURE: [("SceneCaptureCubeMapActor", _draw_cube_capture)],
     FOG: [("Fog", _draw_fog)],
     PARTICLE_SYSTEM: [("Particle System", _draw_particle_system)],
+    SKELETAL_MESH: [("Skeletal Mesh", _draw_not_exported)],
+    SOUND: [("Sound", _draw_not_exported)],
     BLOCKING_VOLUME: [("Blocking Volume", _draw_blocking_volume), ("Physical Material", _draw_physical_material)],
     DYNAMIC_TRIGGER_VOLUME: [("Dynamic Trigger Volume", _draw_dynamic_trigger_volume)],
     FORCE_VOLUME: [("Force Volume", _draw_force_volume)],
@@ -246,7 +265,10 @@ _MARKER_SECTIONS = {
 
 def _sections(obj):
     """The sections that apply to the object."""
-    if marker := obj.get(TYPE_KEY):
+    marker = obj.get(TYPE_KEY)
+    if marker == GAME_MESH:
+        return [("In-Game Mesh", _draw_game_mesh), ("Actor", _draw_actor), *_MESH_SECTIONS.get(obj.rlmm.actor_type, [])]
+    if marker:
         return _MARKER_SECTIONS.get(marker, [])
     if obj.type == 'LIGHT':
         return _LIGHT_SECTIONS if obj.data.type in LIGHT_KINDS else []

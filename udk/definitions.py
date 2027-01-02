@@ -17,6 +17,7 @@ ASSET = 0x0007000400000000              # public, so it can be used from outside
 ARCHETYPE = ASSET | 0x400               # other objects can be made from it
 MATERIAL = 0x0007000500000000
 
+UNITS_PER_METER = 100.0
 MAX_VERTICES = 65535                    # index buffers are 16-bit
 MAX_UV_CHANNELS = 4
 MAX_LEAF_TRIANGLES = 5

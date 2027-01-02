@@ -27,11 +27,10 @@ from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PI
 from ..objects.settings import LOOKS
 from ..udk import classes as udk, package
 from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
-                               POST_PROCESS_SWITCHES, TEXTURE)
+                               POST_PROCESS_SWITCHES, TEXTURE, UNITS_PER_METER)
 from . import collision, copies, matinee, textures
 from .progress import Progress
 
-UNITS_PER_METER = 100.0
 SPAWN_HEIGHT = 83.0             # Unreal places these by their middle, the markers stand on the ground
 PYLON_HEIGHT = 53.0
 # Heights of a boost's pickup, effects and mesh above the ground

@@ -30,6 +30,9 @@ SWAG_LIGHT = "SWAG_LIGHT"
 CUBE_CAPTURE = "CUBE_CAPTURE"
 FOG = "FOG"
 PARTICLE_SYSTEM = "PARTICLE_SYSTEM"
+GAME_MESH = "GAME_MESH"                 # this and the next two come from the browser for Dummy Assets
+SKELETAL_MESH = "SKELETAL_MESH"
+SOUND = "SOUND"
 BLOCKING_VOLUME = "BLOCKING_VOLUME"
 DYNAMIC_TRIGGER_VOLUME = "DYNAMIC_TRIGGER_VOLUME"
 FORCE_VOLUME = "FORCE_VOLUME"
@@ -48,19 +51,21 @@ BOOST_MATERIALS = {
 TILE_MATERIAL = "MaterialInstanceConstant'ShatterShot_VFX.breakout_fx.tile.Materials.TileBreak_INST'"
 
 
-def _asset_mesh(asset, dummy_asset=None):
-    """The mesh of the library's object called `asset`, copied in the first time it's needed."""
-    name = "RLMM_" + asset.replace(" ", "")
-    mesh = bpy.data.meshes.get(name)
+def asset_mesh(asset, dummy_asset=None, data=None):
+    """The mesh of the library's object called `asset`, copied in the first time it's needed. `data`: where to, if not
+    into the open file."""
+    name, data = "RLMM_" + asset.replace(" ", ""), data or bpy.data
+    mesh = data.meshes.get(name)
     if mesh is None:
-        with bpy.data.libraries.load(str(ASSET_LIBRARY), link=False) as (_, wanted):
+        with data.libraries.load(str(ASSET_LIBRARY), link=False) as (_, wanted):
             wanted.objects = [asset]
         obj = wanted.objects[0]
         mesh = obj.data
-        mesh.name = name
+        if data == bpy.data:            # elsewhere, Blender doesn't allow it
+            mesh.name = name
         mesh.transform(Matrix.LocRotScale(obj.location, None, obj.scale))       # so its place in that file counts
         mesh.use_fake_user = False      # so it goes away with the last object that uses it
-        bpy.data.objects.remove(obj)
+        data.objects.remove(obj)
         if dummy_asset:
             materials.use_dummy(mesh, dummy_asset)
     return mesh
@@ -136,7 +141,7 @@ def _cube_capture_mesh():
 def _point_mesh():
     """The library's, with an arrow towards -Y, which is where it looks."""
     def make():
-        body = _asset_mesh("Point In Space")
+        body = asset_mesh("Point In Space")
         vertices = [tuple(vertex.co) for vertex in body.vertices]
         size = max(abs(value) for vertex in vertices for value in vertex)
         arrow, edges = _arrow(1, -1, size, size + 1.0, len(vertices))
@@ -220,7 +225,7 @@ class _AddMarker(AddObjectHelper):
         return context.mode == 'OBJECT'
 
     def mesh(self):
-        return _asset_mesh(self.bl_label, BOOST_MATERIALS.get(self.marker_type))
+        return asset_mesh(self.bl_label, BOOST_MATERIALS.get(self.marker_type))
 
     def execute(self, context):
         obj = object_data_add(context, self.mesh(), operator=self, name=self.bl_label)

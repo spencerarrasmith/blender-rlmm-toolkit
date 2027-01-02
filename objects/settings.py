@@ -4,6 +4,7 @@
 Lengths are in Blender units, like everything else in the scene. The exporter converts them.
 """
 import math
+import os
 from pathlib import Path
 
 import bpy
@@ -162,6 +163,16 @@ def _changed_view(self, context):
                 area.tag_redraw()
 
 
+def _dummy_assets(self):
+    return self.own_dummy_assets or str(toolkit.folder(toolkit.DUMMY_ASSETS) or "")
+
+
+def _set_dummy_assets(self, folder):
+    folder = folder and os.path.normpath(bpy.path.abspath(folder))
+    shared = toolkit.folder(toolkit.DUMMY_ASSETS)
+    self.own_dummy_assets = "" if shared and folder and Path(folder) == shared else folder
+
+
 class RLMM_Preferences(bpy.types.AddonPreferences):
     """The same for all files, because it's about the computer or Blender's window and not the map.
 
@@ -179,11 +190,19 @@ class RLMM_Preferences(bpy.types.AddonPreferences):
     soccar_field: BoolProperty(
         name="Soccar Field", description="Show the outline of the standard field", update=_changed_view)
 
+    # What the browser for Dummy Assets shows. Only stored if it's another folder than the one from RLMM Toolkit
+    own_dummy_assets: StringProperty(options={'HIDDEN'}, update=_changed)
+    dummy_assets: StringProperty(
+        name="Dummy Assets", description="Folder with the Dummy Asset packages. Clear it to use the one that is set "
+        "in RLMM Toolkit", subtype='DIR_PATH', options={'SKIP_SAVE'}, get=_dummy_assets, set=_set_dummy_assets)
+
     def draw(self, context):
         self.layout.label(text="Directories")
         box = self.layout.box()
         for key, label in toolkit.FOLDERS:
             path = toolkit.folder(key)
+            if key == toolkit.DUMMY_ASSETS and os.path.isdir(self.own_dummy_assets):
+                path = self.own_dummy_assets
             split = box.split(factor=0.2)
             split.label(text=label)
             split.label(text=str(path) if path else "Not set", icon='CHECKMARK' if path else 'ERROR')
@@ -406,6 +425,9 @@ class RLMM_ObjectSettings(bpy.types.PropertyGroup):
     # Particle systems
     particle_system: StringProperty(
         name="Asset", description="Format: ParticleSystem'Package.Group.Name'")
+    # What comes from the browser for Dummy Assets, except for particle systems
+    dummy_asset: StringProperty(
+        name="Asset", description="Format: StaticMesh'Package.Group.Name'")
     # Cameras
     camera_actor: BoolProperty(
         name="CameraActor", description="Default viewpoint on map load", default=False)
@@ -522,6 +544,8 @@ class RLMM_MaterialSettings(bpy.types.PropertyGroup):
 
 
 class RLMM_ImageSettings(bpy.types.PropertyGroup):
+    dummy_asset: StringProperty(
+        name="In-Game Texture", description="Format: Texture2D'Package.Group.Name'")
     no_mipmaps: BoolProperty(
         name="NoMipmaps", description="Prevent game from dynamically adjusting resolution in-game. Use for ads or billboards.",
         default=False)

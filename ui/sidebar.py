@@ -5,8 +5,10 @@ import bpy
 from .. import __package__ as base_package
 from ..export.collision import PREFIX, is_collision, partner
 from ..export.scene import RLMM_OT_export_again, RLMM_OT_export_udk, last_export
+from ..objects import prefabs
 from ..objects.archetypes import RLMM_OT_add_custom_ball, RLMM_OT_archetype_remove
 from ..udk.definitions import BALL_FOLDER
+from ..browser import shelf
 from .outlines import draw_settings
 
 
@@ -163,10 +165,15 @@ class RLMM_PT_prefabs(_SidebarPanel, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         layout.active = layout.enabled = context.mode == 'OBJECT'       # other modes have shelves of their own
-        layout.prop(context.space_data, "show_region_asset_shelf", text="Show Prefabs", icon='ASSET_MANAGER',
-                    toggle=True)
-        if context.space_data.show_region_asset_shelf:
+        if prefabs.draw_button(layout, context, prefabs.PREFABS, "Show Prefabs"):
             layout.label(text="Drag them in from below")
+
+
+class RLMM_PT_dummy_assets(_SidebarPanel, bpy.types.Panel):
+    bl_label = "Dummy Assets"
+
+    def draw(self, context):
+        shelf.draw(self.layout, context)
 
 
 class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
@@ -185,7 +192,7 @@ class RLMM_PT_export(_SidebarPanel, bpy.types.Panel):
 
 _classes = (RLMM_UL_streamed_levels, RLMM_OT_streamed_level_add, RLMM_OT_streamed_level_remove,
             RLMM_UL_archetypes, RLMM_PT_overlays, RLMM_PT_map_info, RLMM_PT_world, RLMM_PT_rendering,
-            RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_prefabs, RLMM_PT_export)
+            RLMM_PT_dummy_assets, RLMM_PT_streamed_levels, RLMM_PT_archetypes, RLMM_PT_prefabs, RLMM_PT_export)
 
 
 def register():
