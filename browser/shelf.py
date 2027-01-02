@@ -20,6 +20,7 @@ STEP = 0.02                             # seconds of work at a time
 PAUSE = 0.005                           # and between them
 REDRAW = 0.1                            # how often the sidebar shows the progress
 MAX_TRIES = 30                          # of REDRAW seconds each, until Blender has made the shelf
+SPACERS = 20                            # in the shelf's header, see _draw_header()
 
 
 class _Browser:
@@ -169,6 +170,7 @@ def _refresh():
 @bpy.app.handlers.persistent
 def _before_loading(*_):
     """Data of its own or not, nothing should be half done while Blender replaces its data."""
+    _named.clear()
     if _Browser.work:
         _Browser.work.close()
         _Browser.work = None
@@ -317,6 +319,58 @@ class RLMM_OT_dummy_assets_refresh(bpy.types.Operator):
         return {'FINISHED'}
 
 
+# ------------------------------------------------------------------ the shelf's header
+
+_named = set()                          # addresses of the areas whose shelf has had its names switched on
+
+
+def _show_names():
+    """Blender's shelves start without names. Only done once for each, so that they can be switched off."""
+    for shelf in prefabs.open_shelves(RLMM_AST_dummy_assets):
+        if bpy.context.area.as_pointer() not in _named:
+            _named.add(bpy.context.area.as_pointer())
+            shelf.show_names = True
+
+
+def _draw_header(self, context):
+    """The open folder on the left, and the filters next to the search field.
+
+    Blender draws this header itself, and an add-on can't add to it. But right before the search field, it has the
+    button for the panel with the display settings, and puts that panel's own header in front of it. That's this one.
+
+    All of it would be on the right, behind the flexible space that Blender has there. Such spaces divide the header
+    into equal parts, and what follows one is moved to the middle between two parts, but never to the left. So with many
+    of them, the first part ends before the path does, which then stays where it is."""
+    shelf = context.asset_shelf
+    if shelf is None or shelf.bl_idname != RLMM_AST_dummy_assets.__name__:
+        return
+    if context.area.as_pointer() not in _named and not bpy.app.timers.is_registered(_show_names):
+        bpy.app.timers.register(_show_names, first_interval=0.0)        # nothing can be changed while drawing
+    settings = context.window_manager.rlmm_dummy_assets
+    self.layout.label(text=_Browser.folder or library.NAME, icon='FILE_FOLDER')
+    row = self.layout.row(align=True)
+    for _ in range(SPACERS):
+        row.separator_spacer()
+    row = self.layout.row(align=True)
+    for kind in contents.KINDS:
+        row.prop(settings, kind.name, text="", toggle=True, icon=kind.icon)
+    self.layout.separator()
+
+
+def _set_header(draw):
+    """Blender only looks for a panel's header when the panel is registered, so this does that again."""
+    panel = bpy.types.ASSETSHELF_PT_display
+    inside = [cls for cls in (getattr(bpy.types, "ASSETSHELF_PT_filter", None),) if cls]
+    for cls in (*inside, panel):
+        bpy.utils.unregister_class(cls)
+    if draw:
+        panel.draw_header = draw
+    else:
+        del panel.draw_header
+    for cls in (panel, *inside):
+        bpy.utils.register_class(cls)
+
+
 # ------------------------------------------------------------------ the sidebar
 
 def _folders(self, context, text):
@@ -364,10 +418,7 @@ def draw(layout, context):
     row.operator(RLMM_OT_dummy_assets_up.bl_idname, text="", icon='FILE_PARENT')
     row.prop(settings, "folder", text="", icon='FILE_FOLDER', placeholder="Top folder")
     row.operator(RLMM_OT_dummy_assets_refresh.bl_idname, text="", icon='FILE_REFRESH')
-    column.prop(settings, "search", text="", icon='VIEWZOOM', placeholder="Search")
-    grid = column.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
-    for kind in contents.KINDS:
-        grid.prop(settings, kind.name, toggle=True, icon=kind.icon)
+    column.prop(settings, "search", text="", icon='VIEWZOOM', placeholder="Search full names and folders")
     if _Browser.work:
         column.progress(text=_Browser.status, factor=_Browser.progress)
     elif _Browser.status:
@@ -387,6 +438,7 @@ def register():
     libraries = bpy.context.preferences.filepaths.asset_libraries
     if not any(_is_ours(entry) for entry in libraries):         # it may be in the saved preferences
         libraries.new(name=library.NAME, directory=str(library.directory())).import_method = 'APPEND'
+    _set_header(_draw_header)
     bpy.app.handlers.blend_import_post.append(_after_import)
     bpy.app.handlers.load_pre.append(_before_loading)
 
@@ -394,11 +446,13 @@ def register():
 def unregister():
     _stop()
     _Browser.contents = _Browser.folder = None
-    for timer in (open_folder, _tidy_up):
+    for timer in (open_folder, _tidy_up, _show_names):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     bpy.app.handlers.load_pre.remove(_before_loading)
     bpy.app.handlers.blend_import_post.remove(_after_import)
+    _set_header(None)
+    _named.clear()
     libraries = bpy.context.preferences.filepaths.asset_libraries
     for entry in [entry for entry in libraries if _is_ours(entry)]:
         libraries.remove(entry)
