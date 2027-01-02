@@ -13,7 +13,7 @@ blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-files = "Export maps as .udk files"
+files = "Export .udk files, read folders set in RLMM Toolkit"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "*.zip", ".*"]

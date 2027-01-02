@@ -11,6 +11,7 @@ from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, Enu
                        FloatVectorProperty, IntProperty, PointerProperty, StringProperty)
 
 from .. import __package__ as base_package
+from .. import toolkit
 from ..udk.definitions import LIGHT_CHANNELS, LIGHTING_CHANNELS
 from . import archetypes, tiles
 from .add import DROPSHOT_TILE, PATH_NODE, POINT_IN_SPACE, TYPE_KEY, mark
@@ -180,6 +181,13 @@ class RLMM_Preferences(bpy.types.AddonPreferences):
         self.layout.prop(self, "copy_folder")
         for setting in ("team_sides", "max_multiplayer_size", "soccar_field"):
             self.layout.prop(self, setting)
+        box = self.layout.box()
+        box.label(text="Folders from RLMM Toolkit")
+        for key, label in toolkit.FOLDERS:
+            path = toolkit.folder(key)
+            split = box.split(factor=0.2)
+            split.label(text=label)
+            split.label(text=str(path) if path else "Not set", icon='CHECKMARK' if path else 'ERROR')
 
 
 class RLMM_SceneSettings(bpy.types.PropertyGroup):

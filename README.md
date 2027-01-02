@@ -7,6 +7,9 @@ This plugin allows for the creation of fully-featured Rocket League maps entirel
 ## Installation
 From the Releases section, download the latest .zip. In Blender, go to `Edit` > `Preferences` > `Add-ons` > `v` (top right of window) > `Install from Disk...` and select the downloaded .zip. Verify that it has installed and is enabled. No additional Python packages or configuration is required.
 
+### RLMM Toolkit
+This step is optional. [RLMM Toolkit](https://github.com/RocketLeagueMapmaking/RLMM-Toolkit) with its [Blender plugin](https://github.com/spencerarrasmith/blender-rlmm-toolkit-plugin) can install and update this add-on, and tells it where Rocket League and the Dummy Assets are. The folders are shown in `Edit` > `Preferences` > `Add-ons` > `RLMM Toolkit`.
+
 ## Use
 The general workflow is to model the map, assign materials, add gameplay objects such as player spawns, then implement any gameplay logic in the plugin's Kismet editor. Export the map directly as a .udk file to try it out in Rocket League!
 

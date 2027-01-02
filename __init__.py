@@ -6,6 +6,7 @@
     kismet      the node editor and its export
     objects     what's in the scene and its settings
     ui          panels, icons and workspaces
+    toolkit     the folders that are set in RLMM Toolkit, the Windows program
 
 What Blender has to know about is in modules with register() and unregister(). To add one, import it
 here and list it in _modules.
