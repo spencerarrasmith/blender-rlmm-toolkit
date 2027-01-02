@@ -21,9 +21,9 @@ from .. import __package__ as base_package
 from ..kismet import export as kismet
 from ..objects import archetypes, materials, physical_materials, tiles
 from ..objects.add import (BLOCKING_VOLUME, BOOST_MATERIALS, BOOST_PAD, BOOST_PILL, CUBE_CAPTURE, DROPSHOT_TILE,
-                           DYNAMIC_TRIGGER_VOLUME, FOG, FORCE_VOLUME, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM, PATH_NODE,
-                           PLAYER_SPAWN, POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SWAG_LIGHT, DROPSHOT_TILE_WIDTH,
-                           TRIGGER_VOLUME, TYPE_KEY)
+                           DYNAMIC_TRIGGER_VOLUME, FOG, FORCE_VOLUME, GAME_MESH, GOAL, GRAVITY_VOLUME, PARTICLE_SYSTEM,
+                           PATH_NODE, PLAYER_SPAWN, POINT_IN_SPACE, POST_PROCESS_VOLUME, PYLON, SKELETAL_MESH, SOUND,
+                           SWAG_LIGHT, DROPSHOT_TILE_WIDTH, TRIGGER_VOLUME, TYPE_KEY)
 from ..objects.settings import LOOKS
 from ..udk import classes as udk, package
 from ..udk.definitions import (LIGHTING_CHANNELS, MAX_TEXTURE_SIZE, MAX_UV_CHANNELS, MAX_VERTICES, PARENT_MATERIALS,
@@ -317,6 +317,11 @@ class _Materials:
     def texture(self, source, normal):
         """`source`: an image or a color."""
         if (source, normal) not in self.textures:
+            reference = None if isinstance(source, tuple) else \
+                materials.parse_reference(source.rlmm.dummy_asset, "Texture2D")
+            if reference:
+                self.textures[source, normal] = udk.GameTexture(reference.path)
+                return self.textures[source, normal]
             self.textures[source, normal] = (self.plain_texture if isinstance(source, tuple) else self.from_image)(
                 source, normal)
         return self.textures[source, normal]
@@ -754,13 +759,35 @@ def _archetypes(context, scale, looks, taken, pairs):
     return found, warnings
 
 
+def _game_mesh(obj, matrix, scale, settings, traits, looks, warnings):
+    """A list with the udk.MeshActor for one of the game's own meshes, or an empty one. The object only tells where it
+    is, and which materials it has."""
+    mesh = materials.parse_reference(settings.dummy_asset, "StaticMesh")
+    if not mesh:
+        warnings.append(f"{obj.name}: its Asset isn't like StaticMesh'Package.Group.Name', skipped")
+        return []
+    place, rotation, size = matrix.decompose()                  # mirrored things have a negative size
+    if min(abs(value) for value in size) < 1e-6:
+        warnings.append(f"{obj.name}: scaled to nothing, skipped")
+        return []
+    if _sheared(matrix.to_3x3()):
+        warnings.append(f"{obj.name}: can't be slanted, exported straight")
+    sections = [(i, slot.material and slot.material.original) for i, slot in enumerate(obj.material_slots)]
+    if any(materials.reacts_to_ball(material) for _, material in sections):
+        warnings.append(f"{obj.name}: DynamicMeshActor in its material is ignored, because that needs your own mesh")
+    axes = [_mirror(rotation @ Vector(axis)) for axis in ((1, 0, 0), (0, 0, 1))]
+    return [udk.MeshActor(udk.GameMesh(mesh.path), tuple(_mirror(place) * scale), _rotator(*axes),
+                          tuple(size * (scale / UNITS_PER_METER)), materials=looks.of(obj, sections), **traits)]
+
+
 def _component(obj, marker):
     """Which of the COMPONENTS an object belongs to. None for what isn't exported."""
-    if marker:
+    if marker and marker != GAME_MESH:
         return "gameplay" if marker in (PLAYER_SPAWN, PYLON) else "boosts" if marker in BOOSTS else \
             "volumes" if marker in (GOAL, *VOLUMES) else {
                 POINT_IN_SPACE: "logic", PATH_NODE: "logic", SWAG_LIGHT: "lights", FOG: "lights",
-                CUBE_CAPTURE: "cameras", DROPSHOT_TILE: "actors", PARTICLE_SYSTEM: "actors"}.get(marker)
+                CUBE_CAPTURE: "cameras", DROPSHOT_TILE: "actors", PARTICLE_SYSTEM: "actors",
+                SKELETAL_MESH: "actors", SOUND: "actors"}.get(marker)
     if obj.type == 'MESH':                                      # curves, text and such come up as meshes too
         return "actors" if obj.original.rlmm.actor_type in {'InterpActor', 'CarDemoActor_TA'} else "meshes"
     return {'LIGHT': "lights", 'CAMERA': "cameras"}.get(obj.type)
@@ -939,6 +966,16 @@ def _to_map(context, name, options, progress, places, warnings):
                 emitters.append(udk.Emitter(template.path, tuple(location), _rotator(*axes), tuple(size)))
             else:
                 warnings.append(f"{obj.name}: its Asset isn't like ParticleSystem'Package.Group.Name', skipped")
+        elif marker == GAME_MESH:
+            traits = _mesh_actor(marker, settings, surface)
+            made = _game_mesh(obj, matrix, scale, settings, traits, looks, warnings)
+            actors += made
+            if traits.get("kind") == "InterpActor" and settings.generate_kactor:
+                kactors += [(replace(actor, materials=[], kind="KActor", hidden=True, surface=surface), actor)
+                            for actor in made]
+        elif marker in (SKELETAL_MESH, SOUND):
+            kind = "Skeletal meshes" if marker == SKELETAL_MESH else "Sounds"
+            warnings.append(f"{obj.name}: {kind} can't be exported yet, skipped")
         elif obj.type == 'CAMERA':
             if settings.camera_actor:
                 cameras.append(_camera(obj, matrix, scale, context.scene))
@@ -1155,7 +1192,8 @@ class _ExportOptions:
         try:
             with Progress(context) as progress:
                 scene_map, warnings = scene_to_map(context, _identifier(path.stem, set()), options, progress)
-                meshes = {id(mesh): mesh for actor in scene_map.actors for mesh in (actor.mesh, *actor.pieces)}
+                meshes = {id(mesh): mesh for actor in scene_map.actors for mesh in (actor.mesh, *actor.pieces)
+                          if not isinstance(mesh, udk.GameMesh)}
                 progress.stage("Writing meshes", 1.0, sum(map(_writing_time, meshes.values())))
                 data = package.write_map(scene_map, lambda mesh: progress.step(_writing_time(mesh)))
                 progress.stage("Saving", 1.0, 0)

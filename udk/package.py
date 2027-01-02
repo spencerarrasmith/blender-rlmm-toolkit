@@ -14,7 +14,7 @@ import struct
 
 import numpy as np
 
-from .classes import GameMaterial, Material, Reference, Surface, Texture
+from .classes import GameMaterial, GameMesh, GameTexture, Material, Reference, Surface, Texture
 from .definitions import (ACTOR, ARCHETYPE, ASSET, BALL_FOLDER, BOOSTS, BOX_CORNERS, BOX_DIRECTIONS, BOX_LIGHTMASS,
                               BOX_SIDES, BOX_SIDE_AXES, EDITOR_ACTOR, EDITOR_INNER, EDITOR_ONLY, INNER,
                               LIGHTING_CHANNELS, MATERIAL, MAX_LEAF_TRIANGLES, MAX_UV_CHANNELS, MESH_ACTORS,
@@ -675,7 +675,8 @@ def _world_look(p, world):
 def _physical_materials(p, actors):
     """Returns a function that gives the reference of a Surface, and stores each once."""
     stored = {}
-    meshes = {mesh.name.lower() for placed in actors for mesh in (placed.mesh, *placed.pieces)}
+    meshes = {mesh.name.lower() for placed in actors for mesh in (placed.mesh, *placed.pieces)
+              if not isinstance(mesh, GameMesh)}
 
     def physical_material(surface, heavy=False):
         """`surface` can be None for something heavy. What the game itself added to these is a second object inside."""
@@ -821,6 +822,9 @@ def _mesh_actors(p, level, actors, materials, physical_material, wrote):
 
     def store(mesh):
         """Each mesh once, however often it's placed."""
+        if isinstance(mesh, GameMesh):
+            path, _, name = mesh.path.rpartition(".")
+            return p.asset(path, ("Engine", "StaticMesh", name))
         if id(mesh) not in stored:
             ref = stored[id(mesh)] = p.export(p.class_("Engine", "StaticMesh"), 0, mesh.name, ASSET)
             body = _body_setup(p, mesh, ref) if mesh.hulls or mesh.sphere else 0
@@ -1025,6 +1029,9 @@ def _materials(p, materials):
         for value in material.values.values() if isinstance(material, Material) else ():
             if isinstance(value, Texture) and id(value) not in textures:
                 textures[id(value)] = _texture(p, value)
+            elif isinstance(value, GameTexture):
+                path, _, name = value.path.rpartition(".")
+                textures[id(value)] = p.asset(path, ("Engine", "Texture2D", name))
     for material in materials:
         if id(material) in refs:
             continue

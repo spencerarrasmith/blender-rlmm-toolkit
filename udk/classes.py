@@ -60,7 +60,7 @@ class Material:
     """An instance of one of the PARENT_MATERIALS."""
     name: str
     parent: str
-    values: dict                        # floats, (r, g, b, a) and Textures by parameter name
+    values: dict                        # floats, (r, g, b, a) and (Game)Textures by parameter name
 
 
 @dataclass
@@ -68,6 +68,18 @@ class GameMaterial:
     """One that comes with the game, so the map only refers to it."""
     kind: str                           # "Material" or "MaterialInstanceConstant"
     path: str                           # "Package.Group.Name"
+
+
+@dataclass
+class GameMesh:
+    """The same for a static mesh."""
+    path: str
+
+
+@dataclass
+class GameTexture:
+    """The same for a texture."""
+    path: str
 
 
 @dataclass
@@ -84,7 +96,7 @@ class Surface:
 
 @dataclass
 class MeshActor:
-    mesh: Mesh
+    mesh: Mesh                          # or GameMesh
     location: tuple
     rotation: tuple = (0, 0, 0)
     scale: tuple = (1.0, 1.0, 1.0)
