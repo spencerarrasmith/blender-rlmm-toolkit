@@ -163,7 +163,9 @@ def _changed_view(self, context):
 
 
 class RLMM_Preferences(bpy.types.AddonPreferences):
-    """The same for all files, because it's about the computer or Blender's window and not the map."""
+    """The same for all files, because it's about the computer or Blender's window and not the map.
+
+    The settings are in the sidebar, under Overlays and Export."""
     bl_idname = base_package
 
     copy_folder: StringProperty(
@@ -178,11 +180,8 @@ class RLMM_Preferences(bpy.types.AddonPreferences):
         name="Soccar Field", description="Show the outline of the standard field", update=_changed_view)
 
     def draw(self, context):
-        self.layout.prop(self, "copy_folder")
-        for setting in ("team_sides", "max_multiplayer_size", "soccar_field"):
-            self.layout.prop(self, setting)
+        self.layout.label(text="Directories")
         box = self.layout.box()
-        box.label(text="Folders from RLMM Toolkit")
         for key, label in toolkit.FOLDERS:
             path = toolkit.folder(key)
             split = box.split(factor=0.2)
